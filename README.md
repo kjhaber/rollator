@@ -18,3 +18,5 @@ See [docs/design.md](docs/design.md) for the format, architecture and what the p
 Status: prototype.
 
 In the stepper: `enter` runs a step and `a` keeps going until something needs you. `→` picks single commands (`enter` runs just that one) and `c` copies. `p`/`f` record your verdict with notes, `u` accepts the output as the expected snapshot, `tab` jumps to the shell, and `?` lists the rest.
+
+License: MIT (see [LICENSE](LICENSE)).
