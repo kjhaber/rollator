@@ -1,0 +1,20 @@
+# rollator
+
+A tool to assist human review of what coding agents build. Rollator runs Markdown testplans one step at a time in a TUI, or all at once in CI.
+
+A plan is ordinary Markdown. Each `##` heading is a step, its `sh` fences are the commands, and optional `expect` / `assert` fences check them. All steps share one bash session, so variables set in Setup are there in step 9.
+
+```sh
+make all                                    # vet, test, build bin/rollator
+bin/rollator list examples/kv-demo.md       # show the steps it found
+bin/rollator step PLAN.md                   # interactive; inside tmux, the shell gets a pane below
+bin/rollator run --report-json r.json PLAN.md   # headless; exit 1 on failure
+```
+
+`examples/kv-demo.md` tests a toy key-value CLI (`examples/kv.sh`) and a small HTTP server, and shows every kind of step the format has. Run it from the repo root: `bin/rollator step examples/kv-demo.md` (it needs `jq`, `curl` and `python3`). `make all` also runs it headless as a test.
+
+See [docs/design.md](docs/design.md) for the format, architecture and what the prototype taught us, and [docs/research/prior-art.md](docs/research/prior-art.md) for the tools considered.
+
+Status: prototype.
+
+In the stepper: `enter` runs a step and `a` keeps going until something needs you. `→` picks single commands (`enter` runs just that one) and `c` copies. `p`/`f` record your verdict with notes, `u` accepts the output as the expected snapshot, `tab` jumps to the shell, and `?` lists the rest.

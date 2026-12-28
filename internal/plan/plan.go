@@ -1,0 +1,70 @@
+// Package plan parses rollator testplans: Markdown files whose ## headings
+// are steps, whose sh/bash fences are commands, and whose expect/assert
+// fences check the command before them.
+package plan
+
+// Kind says where a step sits in a run.
+type Kind int
+
+const (
+	KindNormal  Kind = iota
+	KindSetup        // runs first; a failure stops the plan
+	KindCleanup      // always runs, even after a failure or quit
+)
+
+// Meta is the plan's frontmatter, under the "rollator" key.
+type Meta struct {
+	Timeout string   `yaml:"timeout"` // per command block, e.g. "60s"
+	Redact  []string `yaml:"redact"`  // shell variables whose values are masked in output and reports
+}
+
+// Plan is a parsed testplan.
+type Plan struct {
+	Path  string
+	Title string
+	Intro string // Markdown between the title and the first step
+	Meta  Meta
+	Steps []*Step
+}
+
+// Step is one ## section of the plan.
+type Step struct {
+	ID                string // first block's name attribute, else a slug of the title
+	Title             string
+	Kind              Kind
+	Description       string // the section's Markdown, minus its command/expect/assert fences
+	Blocks            []*Block
+	ExcludeFromRunAll bool // Runme's attribute: skipped by `run` unless asked for
+	Line              int  // 1-based line of the heading
+}
+
+// Automated reports whether the step has something to run. A step without
+// commands is a manual step: a person follows its description and gives
+// the verdict.
+func (s *Step) Automated() bool { return len(s.Blocks) > 0 }
+
+// Block is one command fence and the checks that follow it.
+type Block struct {
+	Lang    string
+	Attrs   map[string]string
+	Code    string
+	Line    int // 1-based line of the opening fence
+	EndLine int // 1-based line of the closing fence
+	Expect  *Expect
+	Asserts []string // one assertion per line, unparsed
+}
+
+// Expect is an expected-output snapshot.
+type Expect struct {
+	Text    string
+	Attrs   map[string]string
+	Line    int
+	EndLine int
+}
+
+// Command is one top-level shell command in a block, by whole lines.
+type Command struct {
+	Text      string
+	StartLine int // 1-based, within the block's code
+	EndLine   int
+}

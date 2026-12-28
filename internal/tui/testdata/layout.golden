@@ -1,0 +1,24 @@
+Demo                              │ 1. Greets  · pending                                            
+                                  │ plan.md:9 · 1-greets                                            
+ · Setup                          │                                                                 
+ · 1. Greets                      │                                                                 
+ · 2. Look                        │ ── command (line 11) ────────────────────────────────────────── 
+                                  │   echo "$X"                                                     
+3 pending                         │   expect:                                                       
+                                  │     hello                                                       
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                                                                                    
+────────────────────────────────────────────────────────────────────────────────────────────────────
+enter: run · a: run until something needs you · ?: keys

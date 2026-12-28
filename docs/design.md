@@ -1,0 +1,216 @@
+# Rollator design
+
+Status: draft, informed by a working prototype (December 2026). Prior art is in [research/prior-art.md](research/prior-art.md).
+
+Rollator runs Markdown testplans: a person steps through them in a TUI, or CI runs them all at once. It exists so the person reviewing work that coding agents built can check each subsystem from the outside without retyping curl commands, and so the plans agents write double as regression tests.
+
+## Goals
+
+- **A plan reads as a document first.** A plan is ordinary Markdown that renders on GitHub, and the checks are visible blocks, not hidden metadata. A walkthrough written for people (heading, prose, commands, an **Expect:** line) becomes a rollator plan by *adding* blocks, never by rewriting prose.
+- **Shell only.** Commands are bash. Anything that needs a real programming language belongs in the project's own test suite. Fences in other languages are documentation.
+- **One shell per plan.** Variables, functions and `cd` carry from step to step, exactly as when a person pastes the steps into a terminal.
+- **People and machines use the same plan.** A step's verdict comes from its checks, or from a person when it has none. CI and coding agents get reports that include the person's notes.
+- **Runme-compatible syntax where it overlaps.** That covers fence attributes (`{name=… excludeFromRunAll=true}`), so a plan also opens in Runme's notebook.
+
+Non-goals for now: an HTTP DSL (use curl, or shell out to `hurl`), an embedded browser, and running languages other than bash.
+
+## Plan format
+
+An excerpt of [examples/kv-demo.md](../examples/kv-demo.md), annotated:
+
+````markdown
+---
+rollator:
+  timeout: 30s       # per command block (default 5m)
+  redact: [KV_TOKEN] # shell variables whose values are masked everywhere
+---
+# Testplan: kv, a toy key-value store     <- plan title
+
+Intro prose.
+
+## Setup                           <- runs first; failure skips everything but cleanup
+
+```sh
+export T=$(mktemp -d) KV_STORE="$T/www/store"
+export KV_TOKEN=$(cat "$T/token")
+python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$T/www" > "$T/http.log" 2>&1 &
+HTTP_PID=$!
+```
+
+## 5. The store is served over HTTP    <- a step: heading, prose, commands, checks
+
+Prose describing what the step does. **Expect:** prose stays.
+
+```sh {name=http}
+curl -s "$B/store/greeting"; echo
+curl -s -o /dev/null -w "missing: %{http_code}\n" "$B/store/nope"
+echo "browse: $B/store/"
+```
+
+```expect                          <- snapshot of the block's stdout
+hello, world
+missing: 404
+browse: http://127.0.0.1:[..]/store/      <- [..] matches any text in a line; a bare ... line matches any lines
+```
+
+```assert                          <- one-line checks, any number
+exit 0
+line 2 == "missing: 404"
+stdout matches /^browse: http:/
+```
+
+## 7. Browse the store              <- no commands: a manual step; a person gives the verdict
+
+Open the browse URL from step 5 and check that the listing shows both keys.
+
+## Cleanup                         <- always runs: after failures, on quit, on Ctrl-C
+
+```sh
+kill "$HTTP_PID"; rm -rf "$T"
+```
+````
+
+Rules:
+
+- Each `##` heading starts a step. `#` is the title. `###` and below are part of the step's prose.
+- `sh`, `bash` and `shell` fences are commands, and all run in bash. A step may have several, run in order; the first failing block ends the step.
+- `expect` and `assert` fences check the command fence just before them. An orphan is a parse error, with file and line.
+- The step ID is the first block's `name` attribute, or else a slug of the heading.
+- Steps titled `Setup`, `Cleanup` or `Teardown` are special, as described above. Setup and cleanup pass if they exit 0. Other steps need checks to *pass*.
+- `excludeFromRunAll=true` (Runme's attribute) keeps slow or costly steps out of `run` unless `--include id` is given.
+
+### Assertions
+
+```
+exit 0 | exit != 0
+<target> [not] contains "text"        # "double" quotes take JSON escapes, 'single' quotes are raw
+<target> [not] == "text"
+<target> [not] matches /regexp/       # Go RE2, multi-line (^ $ match at lines)
+<target> [not] jq '<expr>'            # target must be one JSON value; expr must yield true
+<target> := stdout | stderr | line N  # N is 1-based; negative counts from the end
+```
+
+Every block gets an implicit `exit 0` unless it asserts an exit code itself.
+
+### Step statuses
+
+| Status | Meaning | `run` exit code |
+|---|---|---|
+| passed | every check passed, or a person passed it | ok |
+| failed | a check failed, or a person failed it | fail |
+| errored | timeout, the shell died, or a bad assert line | fail |
+| unchecked | exited 0 but the plan states no checks | ok; fails with `--strict` |
+| manual | no commands; needs a person | ok; fails with `--strict` |
+| skipped | not run (excluded, setup failed, or skipped by the reviewer) | ok |
+
+The unchecked status lets prose-only plans run in CI on day one, as smoke tests. `--strict` is the bar for plans that are meant to be complete.
+
+## Architecture
+
+```
+cmd/rollator        CLI: step | run | list; flags; text output
+internal/plan       line-based parser (headings + fences, exact line numbers) and AcceptExpect rewriting
+internal/check      expect snapshots (wildcards, diff) and assert one-liners (gojq)
+internal/shell      Session: one persistent bash; Pipe (headless) and Tmux (visible pane) backends
+internal/runner     step order, checks per block, statuses, redaction, verdicts, JSON/JUnit reports
+internal/tui        Bubble Tea stepper (tests: teatest, golden layout in testdata/)
+```
+
+### The shell session
+
+Each block is written to `block-NNN/cmd.sh` and run in the session's bash as:
+
+```sh
+source "$D/cmd.sh" </dev/null >"$D/stdout" 2>"$D/stderr"; <record $? in $D/exit>
+```
+
+- `source` runs at top level, not in a function or subshell, so every assignment, `declare`, function and `cd` persists.
+- Redirects keep block output off the control channel, and `</dev/null` stops a stray `cat` from eating rollator's commands.
+- Output files exist from the moment the block starts, so the TUI tails them for live output.
+- Background servers (`(cmd &)`) don't hold a step open.
+
+There are two backends with one protocol:
+
+- **Pipe** (for `run`, or `step` outside tmux): `bash --norc` reads lines on stdin. Completion is a marker line on bash's own stdout. A timeout sends SIGINT, then SIGKILL, to bash's children only, so the session and its state survive.
+- **Tmux** (for `step` inside tmux): bash runs in a pane split below the TUI, a third of the window high. Rollator types a short line (` __rp N ROWS; source …; __rx $?`). Shell helpers erase that line and print the block's code and output, so the pane reads as a transcript. Completion is the exit file appearing. A timeout sends `C-c`. **The pane is the same shell**, so `tab` puts you in it with every plan variable set. This turned out to be the prototype's best feature.
+
+### Secrets
+
+Careful hand-written plans follow a rule: secrets never reach the terminal. The prototype found one way rollator itself broke it: reading `redact` variables printed them in the tmux pane. That is fixed with quiet reads, and a test now guards it. The rules:
+
+- Rollator's own reads of the shell never display anything.
+- Values of `redact` variables (4+ characters) are masked as `[REDACTED:NAME]` in the TUI, terminal output, reports, check messages, and expect blocks written by `u`.
+- Checks run on the masked output. An expect block can say `token=[REDACTED:KV_TOKEN]`, so a block that `u` wrote still matches on the next run, and a plan can't check a secret's value by accident.
+- Raw block output, which a plan *could* make contain a secret, lives only in a private scratch directory (0700) that is deleted when rollator exits. Rollator's own variable reads are deleted as soon as they are read.
+
+### Interactive stepper (TUI)
+
+The step list sits on the left with status icons, as a checklist. On the right is the selected step: its prose, commands, expect/assert blocks, live output, and each check with a diff.
+
+A block often holds several commands. `→` moves focus into the step's commands, split into top-level shell commands by a bash parser (`mvdan.cc/sh`), so continuation lines, heredocs and loops stay whole, and comment lines aren't picked. `enter` runs only the picked command, in the shared shell. Its output is shown under its block, and the step's checks and status are left alone, because the checks describe the whole block. `c` copies, using the system clipboard, or else tmux's buffer, or else OSC 52.
+
+| Key | Action |
+|---|---|
+| `enter` | run the step (or, with a command picked, just that command) |
+| `→` / `←` | pick individual commands in the step (`↑`/`↓` move between them), or go back to the step list |
+| `r` | run the whole step, with its checks |
+| `c` | copy the picked command, or all the step's commands, to the clipboard |
+| `a` | run on until something needs a person (a failure or a manual step; unchecked steps don't stop it) |
+| `p` / `f` | pass/fail verdict, with optional notes (recorded in reports) |
+| `s` | skip |
+| `u` | accept the last output as the step's `expect` block (rewrites the plan file; cram/trycmd-style) |
+| `e` | edit the commands in `$EDITOR` and run the edited copy; the plan file is unchanged |
+| `tab` | focus the shell pane (tmux) |
+| `ctrl+c` | interrupt the running block |
+| `q` | quit, offering to run cleanup first |
+
+### Reports
+
+- **JSON** (`--report-json`) is for coding agents. Per step it records status, duration, verdict, notes and errors, and per block the code, exit code, stdout, stderr and each check with its message, all redacted.
+- **JUnit** (`--report-junit`) is for CI. Unchecked and manual steps count as skipped.
+
+## What the prototype showed
+
+The prototype was tried on an existing hand-written testplan for an HTTP job-queue service: about ten steps of curl and jq against a local server, all sharing state from Setup.
+
+1. **The persistent shell is the right core.** The plan ran unchanged: exported and unexported variables, `ID=$(jq …)` captures, `cd` in subshells, heredocs, `$SECONDS` polling loops and a background server. Converting it meant only adding frontmatter, about ten expect/assert blocks and one attribute.
+2. **Prose expectations drift from reality, so `u` is essential.** One step's prose showed a JSON response and a status code on one line, but the server ends its JSON with a newline. An expect block written from the prose was wrong. Expected workflow: agents write plans with prose and loose checks, a person runs them and freezes good output with `u`, and CI runs them `--strict` from then on.
+3. **Unordered output needs a better tool than a list of `contains`.** Two steps fan out work in parallel, so line order varies, and each needed 5–9 assert lines. Proposed: `expect {order=any}`, which matches lines as a multiset.
+4. **Sleeps are the plans' main flakiness and slowness.** Steps that wait on async work used `sleep 3`. Proposed: `{retry=10s}` on a block, which reruns it until its checks pass or the time runs out. This needs blocks to be idempotent, which plans should state.
+5. **Killing rollator without cleanup leaves servers running.** A killed tmux session left the plan's server listening on its fixed port. The next run quietly talked to the stale server, and its first step failed with confusing output. Needed: run cleanup on SIGHUP, SIGTERM and SIGINT, and record the run's state in a file so the next start can say "a previous run didn't clean up; run its cleanup?" Plans can help themselves by using a free port, as the kv example does.
+6. **Slug IDs from long headings are unwieldy** (`8-the-owner-approves-through-the-ui-and-the-loop-commits`). Cap them at about 4 words, or use the heading's number (`8`).
+7. **Rollator's own shell plumbing must be invisible.** The first tmux transcript was unreadable: long `source '/var/folders/…'` lines. That led to the short self-erasing line and the helpers above.
+8. **Line-based parsing was enough,** and it gives exact line numbers for errors and for `u` rewrites. goldmark (or glamour, for rendering prose in the TUI) can come later for display only.
+
+## Decisions
+
+| Decision | Choice | Why |
+|---|---|---|
+| Language/stack | Go, Bubble Tea, lipgloss, gojq, yaml.v3 | single binary; same stack as Runme |
+| Command language | bash only | simplicity; real test suites cover the rest |
+| State between steps | one persistent bash per plan | matches how plans are written and run by hand; makes Hurl-style captures unnecessary (`L=$(jq …)` is a capture) |
+| Checks | `expect` snapshot + `assert` one-liners | snapshot for the common case, one-liners for JSON and unordered output |
+| Runme compatibility | attribute syntax plus `name` and `excludeFromRunAll`; no dependency on Runme | Runme's TUI isn't importable; its attributes are cheap to match |
+| Parser | line-based scanner | exact line numbers; the format needs only headings and fences |
+| Manual steps | no syntax: a step without commands is manual; one with commands but no checks is unchecked | existing prose plans work as is |
+
+## Open questions
+
+1. **How does Runme render `expect` and `assert` fences?** If Runme offers to run them as cells, rename them (for example `text {rollator=expect}`) or check whether `excludeFromRunAll` on them is enough. This needs a quick test with the `runme` binary, which isn't installed here.
+2. **Should `u` rewrite the plan in place, or write a patch for review?** In place is simplest, and git shows the diff.
+3. **Retry semantics:** should `{retry=…}` be per block or per step, and should the step's prose have to say it's idempotent?
+4. **Bubble Tea v1 or v2?** The prototype uses v1 (stable and familiar). v2 is worth a look before the TUI grows.
+5. **Browser steps:** prototype them as shell steps that call `playwright-cli` or `agent-browser` (both keep a browser open between calls), plus a manual verdict. Add an `o` key to open a screenshot or URL that the step prints.
+
+## Roadmap from here
+
+1. **Harden the prototype.**
+   - Run cleanup on signals, and record run state so orphaned runs are detected.
+   - Done: the runner reports progress through hooks and returns results for the TUI to record, so the TUI never reads state another goroutine writes. The data race the prototype had is gone, and `make all` runs the tests with `-race`.
+   - Done: teatest tests drive the TUI end to end (keys in, screen text, final state and plan file out), plus a golden file for the layout. Next: testscript tests for the CLI.
+2. **Format features from the trial:** `expect {order=any}`, `{retry=…}`, short IDs, and `rollator run --update` (accept all, cram `-i` style).
+3. **Agent loop:**
+   - A Markdown report (`--report-md`) that is short enough to paste into a coding agent's prompt.
+   - A skill or format reference that teaches agents to write plans.
+   - Converting more real hand-written testplans, as the real-world test.
+4. **Browser steps,** as in open question 5.

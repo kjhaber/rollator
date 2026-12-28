@@ -1,0 +1,936 @@
+// Package tui is rollator's interactive stepper: a step list, the selected
+// step's description, commands, checks and output, and keys to run, judge,
+// skip, edit and accept.
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/atotto/clipboard"
+	"github.com/aymanbagabas/go-osc52/v2"
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/kjhaber/rollator/internal/plan"
+	"github.com/kjhaber/rollator/internal/runner"
+	"github.com/kjhaber/rollator/internal/shell"
+)
+
+type mode int
+
+const (
+	modeNormal mode = iota
+	modeNotes       // typing notes for a verdict
+	modeQuit        // asking whether to run cleanup
+)
+
+type model struct {
+	r      *runner.Runner
+	opts   runner.Options
+	start  time.Time
+	events chan tea.Msg // progress from the goroutine running a step
+
+	steps []*plan.Step
+	sel   int
+
+	running    string // step id, "" when idle
+	cancel     context.CancelFunc
+	liveDir    string                // the running block's output files
+	liveBlocks []*runner.BlockResult // the running step's finished blocks
+	queue      []*plan.Step          // run-all: what's left
+	quitting   bool                  // running cleanup on the way out
+
+	mode       mode
+	notes      textinput.Model
+	notesPass  bool
+	vp         viewport.Model
+	w, h       int
+	msg        string
+	followTail bool
+
+	copy func(string) error // to the clipboard; tests replace it
+
+	focus      focus
+	cmd        int        // selected command, across the step's blocks
+	cmdRun     *cmdResult // the last single command run
+	cmdRunning bool       // the running thing is one command, not the step
+	selLine    int        // content line of the selected command, -1 if none
+}
+
+type (
+	stepDoneMsg struct {
+		id  string
+		res *runner.StepResult
+	}
+	blockStartMsg struct{ dir string }
+	blockDoneMsg  struct {
+		i  int
+		br *runner.BlockResult
+	}
+	tickMsg     struct{}
+	editDoneMsg struct {
+		st   *plan.Step
+		path string
+		err  error
+	}
+)
+
+// Run runs the stepper until the person quits, and returns the report.
+func Run(r *runner.Runner, opts runner.Options) (*runner.Report, error) {
+	m := newModel(r, opts)
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	if _, err := p.Run(); err != nil {
+		return nil, err
+	}
+	return r.Report(opts, m.start), nil
+}
+
+func newModel(r *runner.Runner, opts runner.Options) *model {
+	ti := textinput.New()
+	ti.Placeholder = "notes (enter to save, esc to cancel)"
+	ti.CharLimit = 2000
+	m := &model{r: r, opts: opts, start: time.Now(), events: make(chan tea.Msg, 64), steps: r.Order(), notes: ti, vp: viewport.New(80, 20), copy: copyToClipboard}
+	m.msg = "enter: run · a: run until something needs you · ?: keys"
+	return m
+}
+
+func (m *model) Init() tea.Cmd { return tea.Batch(tick(), m.listen()) }
+
+// listen delivers the next progress message from a running step.
+func (m *model) listen() tea.Cmd { return func() tea.Msg { return <-m.events } }
+
+func tick() tea.Cmd {
+	return tea.Tick(200*time.Millisecond, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+func (m *model) cur() *plan.Step { return m.steps[m.sel] }
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+		m.layout()
+	case tickMsg:
+		if m.running != "" {
+			m.refresh()
+		}
+		return m, tick()
+	case blockStartMsg:
+		m.liveDir = msg.dir
+		m.followTail = true
+		m.refresh()
+		return m, m.listen()
+	case blockDoneMsg:
+		m.liveBlocks = append(m.liveBlocks, msg.br)
+		m.liveDir = ""
+		m.refresh()
+		return m, m.listen()
+	case stepDoneMsg:
+		return m, m.stepDone(msg)
+	case cmdDoneMsg:
+		m.cmdDone(msg)
+		return m, nil
+	case editDoneMsg:
+		return m, m.editDone(msg)
+	case tea.KeyMsg:
+		return m, m.key(msg)
+	}
+	m.refresh()
+	return m, nil
+}
+
+func (m *model) key(k tea.KeyMsg) tea.Cmd {
+	switch m.mode {
+	case modeNotes:
+		switch k.String() {
+		case "enter":
+			m.r.SetVerdict(m.cur().ID, m.notesPass, m.notes.Value())
+			m.mode = modeNormal
+			m.notes.Blur()
+			m.msg = "verdict recorded"
+			m.advance()
+		case "esc":
+			m.mode = modeNormal
+			m.notes.Blur()
+			m.msg = "cancelled"
+		default:
+			var cmd tea.Cmd
+			m.notes, cmd = m.notes.Update(k)
+			return cmd
+		}
+		m.refresh()
+		return nil
+	case modeQuit:
+		switch k.String() {
+		case "y":
+			m.mode = modeNormal
+			m.quitting = true
+			m.queue = m.pendingCleanup()
+			return m.next()
+		case "n":
+			return tea.Quit
+		case "esc":
+			m.mode = modeNormal
+			m.msg = ""
+		}
+		m.refresh()
+		return nil
+	}
+
+	if m.running != "" {
+		switch k.String() {
+		case "ctrl+c", "esc":
+			m.queue = nil
+			m.cancel()
+			m.msg = "interrupting…"
+		case "tab", "!":
+			m.focusShell()
+		default:
+			m.scroll(k)
+		}
+		m.refresh()
+		return nil
+	}
+
+	st := m.cur()
+	res := m.r.Results[st.ID]
+	switch k.String() {
+	case "q", "ctrl+c":
+		if len(m.pendingCleanup()) > 0 && m.anyRan() {
+			m.mode = modeQuit
+			m.msg = "Run cleanup before quitting? y: yes · n: no · esc: stay"
+			m.refresh()
+			return nil
+		}
+		return tea.Quit
+	case "up", "k":
+		if m.focus == focusCmds {
+			m.cmd = max(0, m.cmd-1)
+		} else if m.sel > 0 {
+			m.sel--
+			m.cmd = 0
+			m.vp.GotoTop()
+		}
+	case "down", "j":
+		if m.focus == focusCmds {
+			m.cmd = min(len(m.commands(st))-1, m.cmd+1)
+		} else if m.sel < len(m.steps)-1 {
+			m.sel++
+			m.cmd = 0
+			m.vp.GotoTop()
+		}
+	case "right", "l":
+		if len(m.commands(st)) == 0 {
+			m.msg = "no commands: this is a manual step"
+			break
+		}
+		m.focus = focusCmds
+		m.cmd = min(m.cmd, len(m.commands(st))-1)
+		m.msg = "↑/↓ pick a command · enter: run it · c: copy it · r: run the whole step · ←: back to steps"
+	case "left", "h", "esc":
+		m.focus = focusSteps
+		m.msg = ""
+	case "enter":
+		if m.focus == focusCmds {
+			return m.runCommand(st, m.cmd)
+		}
+		if !st.Automated() {
+			m.msg = "manual step: follow it, then p (pass) or f (fail)"
+			break
+		}
+		return m.run(st)
+	case "r":
+		if !st.Automated() {
+			m.msg = "manual step: follow it, then p (pass) or f (fail)"
+			break
+		}
+		return m.run(st)
+	case "c":
+		m.copyCommands(st)
+	case "a":
+		m.queue = nil
+		for _, s := range m.steps[m.sel:] {
+			if s.Kind == plan.KindCleanup {
+				continue
+			}
+			if !m.r.Results[s.ID].Status.Done() {
+				m.queue = append(m.queue, s)
+			}
+		}
+		return m.next()
+	case "p", "f":
+		m.mode = modeNotes
+		m.notesPass = k.String() == "p"
+		m.notes.SetValue(res.Notes)
+		m.notes.Focus()
+		verb := map[bool]string{true: "pass", false: "fail"}[m.notesPass]
+		m.msg = verb + ": add notes (optional) ›"
+		m.refresh()
+		return textinput.Blink
+	case "s":
+		m.r.Skip(st.ID, "skipped by reviewer")
+		m.advance()
+	case "u":
+		m.accept(st)
+	case "e":
+		if !st.Automated() {
+			m.msg = "nothing to edit: this step has no commands"
+			break
+		}
+		return m.edit(st)
+	case "tab", "!":
+		m.focusShell()
+	case "?":
+		m.msg = "enter run · a run on · → pick a command (enter runs it) · c copy · p/f verdict · s skip · u accept · e edit & run · tab shell · q quit"
+	default:
+		m.scroll(k)
+	}
+	m.refresh()
+	return nil
+}
+
+func (m *model) scroll(k tea.KeyMsg) {
+	m.followTail = false
+	switch k.String() {
+	case "pgdown", "ctrl+d", " ":
+		m.vp.HalfPageDown()
+	case "pgup", "ctrl+u":
+		m.vp.HalfPageUp()
+	case "G", "end":
+		m.vp.GotoBottom()
+		m.followTail = true
+	case "g", "home":
+		m.vp.GotoTop()
+	}
+}
+
+func (m *model) run(st *plan.Step) tea.Cmd {
+	ctx, cancel := context.WithCancel(context.Background())
+	if st.Kind == plan.KindCleanup {
+		ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
+	}
+	m.cancel = cancel
+	m.running = st.ID
+	m.liveDir, m.liveBlocks = "", nil
+	m.msg = "running " + st.Title + " · ctrl+c: interrupt · tab: shell"
+	for i, s := range m.steps {
+		if s.ID == st.ID {
+			m.sel = i
+		}
+	}
+	m.refresh()
+	events, r, opts := m.events, m.r, m.opts
+	return func() tea.Msg {
+		defer cancel()
+		// Execute, not RunStep: the result is recorded in Update, so the
+		// view never reads a result while this goroutine writes it.
+		res := r.Execute(ctx, st, opts, runner.Hooks{
+			BlockStart: func(_ int, d string) { events <- blockStartMsg{d} },
+			BlockDone:  func(i int, br *runner.BlockResult) { events <- blockDoneMsg{i, br} },
+		})
+		return stepDoneMsg{st.ID, res}
+	}
+}
+
+// next runs the queue's head, skipping manual steps by stopping on them.
+func (m *model) next() tea.Cmd {
+	for len(m.queue) > 0 {
+		st := m.queue[0]
+		m.queue = m.queue[1:]
+		if st.ExcludeFromRunAll && !m.quitting {
+			m.r.Skip(st.ID, "excludeFromRunAll")
+			continue
+		}
+		if !st.Automated() {
+			m.queue = nil
+			m.selectID(st.ID)
+			m.msg = "manual step: follow it, then p (pass) or f (fail)"
+			m.refresh()
+			return nil
+		}
+		return m.run(st)
+	}
+	if m.quitting {
+		return tea.Quit
+	}
+	m.refresh()
+	return nil
+}
+
+func (m *model) stepDone(msg stepDoneMsg) tea.Cmd {
+	m.r.Record(msg.res)
+	if m.cmdRun != nil && m.cmdRun.step == msg.id {
+		m.cmdRun = nil // the whole step's output supersedes it
+	}
+	m.running, m.liveDir, m.liveBlocks = "", "", nil
+	m.refresh()
+	switch msg.res.Status {
+	case runner.Passed:
+		m.msg = "passed"
+		if len(m.queue) == 0 && !m.quitting {
+			m.advance()
+		}
+	case runner.Unchecked:
+		m.msg = "no checks in the plan: look at the output, then p (pass) · f (fail) · u (accept output as expect)"
+	case runner.Failed:
+		m.msg = "failed: tab for the shell · e edit & rerun · u accept output · f record notes"
+		if !m.quitting {
+			m.queue = nil
+		}
+	case runner.Errored:
+		m.msg = "errored: " + firstErr(msg.res)
+		if !m.quitting {
+			m.queue = nil
+		}
+	}
+	m.vp.GotoBottom()
+	if st := m.find(msg.id); st != nil && st.Kind == plan.KindSetup && (msg.res.Status == runner.Failed || msg.res.Status == runner.Errored) {
+		m.queue = nil
+	}
+	return m.next()
+}
+
+func firstErr(r *runner.StepResult) string {
+	for _, b := range r.Blocks {
+		if b.Error != "" {
+			return b.Error
+		}
+	}
+	return r.Error
+}
+
+// advance moves to the next step that still needs attention.
+func (m *model) advance() {
+	for i := m.sel + 1; i < len(m.steps); i++ {
+		if !m.r.Results[m.steps[i].ID].Status.Done() {
+			m.sel, m.cmd, m.focus = i, 0, focusSteps
+			m.vp.GotoTop()
+			return
+		}
+	}
+}
+
+func (m *model) selectID(id string) {
+	for i, s := range m.steps {
+		if s.ID == id {
+			m.sel = i
+		}
+	}
+}
+
+func (m *model) find(id string) *plan.Step {
+	for _, s := range m.steps {
+		if s.ID == id {
+			return s
+		}
+	}
+	return nil
+}
+
+func (m *model) anyRan() bool {
+	for _, s := range m.steps {
+		if st := m.r.Results[s.ID].Status; st != runner.Pending && st != runner.Skipped {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *model) pendingCleanup() []*plan.Step {
+	var out []*plan.Step
+	for _, s := range m.steps {
+		if s.Kind == plan.KindCleanup && m.r.Results[s.ID].Status == runner.Pending {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// accept writes the last run's stdout into the step's expect block(s) and
+// re-reads the plan.
+func (m *model) accept(st *plan.Step) {
+	res := m.r.Results[st.ID]
+	if len(res.Blocks) == 0 {
+		m.msg = "run the step first"
+		return
+	}
+	src, err := os.ReadFile(m.r.Plan.Path)
+	if err != nil {
+		m.msg = err.Error()
+		return
+	}
+	// Later blocks first, so earlier line numbers stay valid.
+	for i := len(res.Blocks) - 1; i >= 0; i-- {
+		if i >= len(st.Blocks) || res.Blocks[i].Dir == "" {
+			continue
+		}
+		// Use the redacted copy: a secret must never be written into the plan.
+		src = plan.AcceptExpect(src, st.Blocks[i], res.Blocks[i].Stdout)
+	}
+	if err := os.WriteFile(m.r.Plan.Path, src, 0o644); err != nil {
+		m.msg = err.Error()
+		return
+	}
+	if err := m.reload(); err != nil {
+		m.msg = "wrote the plan, but it no longer parses: " + err.Error()
+		return
+	}
+	m.r.SetVerdict(st.ID, true, "accepted output as expect")
+	m.msg = fmt.Sprintf("wrote expect block(s) to %s", filepath.Base(m.r.Plan.Path))
+}
+
+func (m *model) reload() error {
+	src, err := os.ReadFile(m.r.Plan.Path)
+	if err != nil {
+		return err
+	}
+	p, err := plan.Parse(m.r.Plan.Path, src)
+	if err != nil {
+		return err
+	}
+	m.r.Plan = p
+	for _, s := range p.Steps {
+		if _, ok := m.r.Results[s.ID]; !ok {
+			m.r.Results[s.ID] = &runner.StepResult{ID: s.ID, Title: s.Title, Line: s.Line, Status: runner.Pending}
+		}
+	}
+	id := m.cur().ID
+	m.steps = m.r.Order()
+	m.sel = 0
+	m.selectID(id)
+	return nil
+}
+
+const blockSep = "# ──── rollator: next block (keep this line) ────"
+
+// edit opens the step's commands in $EDITOR, then runs the edited copy.
+// The plan file is not changed.
+func (m *model) edit(st *plan.Step) tea.Cmd {
+	f, err := os.CreateTemp("", "rollator-edit-*.sh")
+	if err != nil {
+		m.msg = err.Error()
+		return nil
+	}
+	var parts []string
+	for _, b := range st.Blocks {
+		parts = append(parts, strings.TrimRight(b.Code, "\n"))
+	}
+	fmt.Fprintf(f, "# Edit, save and quit to run. The plan file is not changed.\n%s\n", strings.Join(parts, "\n"+blockSep+"\n"))
+	f.Close()
+	editor := os.Getenv("VISUAL")
+	if editor == "" {
+		editor = os.Getenv("EDITOR")
+	}
+	if editor == "" {
+		editor = "vi"
+	}
+	c := exec.Command("sh", "-c", editor+` "$1"`, "sh", f.Name())
+	return tea.ExecProcess(c, func(err error) tea.Msg { return editDoneMsg{st, f.Name(), err} })
+}
+
+func (m *model) editDone(msg editDoneMsg) tea.Cmd {
+	defer os.Remove(msg.path)
+	if msg.err != nil {
+		m.msg = "editor: " + msg.err.Error()
+		return nil
+	}
+	b, err := os.ReadFile(msg.path)
+	if err != nil {
+		m.msg = err.Error()
+		return nil
+	}
+	text := strings.TrimPrefix(string(b), "# Edit, save and quit to run. The plan file is not changed.\n")
+	parts := strings.Split(text, blockSep+"\n")
+	if len(parts) != len(msg.st.Blocks) {
+		m.msg = fmt.Sprintf("edited copy has %d blocks, the step has %d: not run", len(parts), len(msg.st.Blocks))
+		return nil
+	}
+	cp := *msg.st
+	cp.Blocks = nil
+	for i, b := range msg.st.Blocks {
+		nb := *b
+		nb.Code = strings.TrimRight(parts[i], "\n") + "\n"
+		cp.Blocks = append(cp.Blocks, &nb)
+	}
+	return m.run(&cp)
+}
+
+func (m *model) focusShell() {
+	t, ok := m.r.Shell.(*shell.Tmux)
+	if !ok {
+		m.msg = "the shell pane needs tmux (start rollator inside tmux)"
+		return
+	}
+	exec.Command("tmux", "select-pane", "-t", t.Pane).Run()
+	m.msg = "shell pane focused: the plan's variables are set there"
+}
+
+// ---- view ----
+
+var (
+	dim     = lipgloss.NewStyle().Faint(true)
+	bold    = lipgloss.NewStyle().Bold(true)
+	selSty  = lipgloss.NewStyle().Reverse(true)
+	codeSty = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	errSty  = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+	okSty   = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	warnSty = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
+	rule    = lipgloss.NewStyle().Faint(true)
+)
+
+func icon(s runner.Status) string {
+	switch s {
+	case runner.Passed:
+		return okSty.Render("✓")
+	case runner.Failed:
+		return errSty.Render("✗")
+	case runner.Errored:
+		return errSty.Render("!")
+	case runner.Skipped:
+		return dim.Render("-")
+	case runner.Unchecked:
+		return warnSty.Render("?")
+	case runner.Manual:
+		return warnSty.Render("☐")
+	case runner.Running:
+		return warnSty.Render("▶")
+	}
+	return dim.Render("·")
+}
+
+func (m *model) listWidth() int { return max(24, min(42, m.w/3)) }
+
+func (m *model) layout() {
+	m.vp.Width = max(20, m.w-m.listWidth()-3)
+	m.vp.Height = max(5, m.h-3)
+	m.notes.Width = m.w - 4
+}
+
+func (m *model) refresh() {
+	if m.w == 0 {
+		return
+	}
+	atBottom := m.vp.AtBottom()
+	m.vp.SetContent(m.detail(m.vp.Width))
+	if m.running != "" && !m.cmdRunning && (m.followTail || atBottom) {
+		m.vp.GotoBottom()
+	}
+	// Keep the selected command in view.
+	if m.focus == focusCmds && m.selLine >= 0 && (m.selLine < m.vp.YOffset || m.selLine >= m.vp.YOffset+m.vp.Height) {
+		m.vp.SetYOffset(max(0, m.selLine-2))
+	}
+}
+
+func (m *model) View() string {
+	if m.w == 0 {
+		return ""
+	}
+	lw := m.listWidth()
+	var list strings.Builder
+	title := trunc(m.r.Plan.Title, lw)
+	list.WriteString(bold.Render(title) + "\n\n")
+	for i, s := range m.steps {
+		st := m.status(s.ID)
+		line := fmt.Sprintf(" %s %s", icon(st), trunc(s.Title, lw-4))
+		if i == m.sel {
+			line = selSty.Render(padRight(fmt.Sprintf(" %s %s", plainIcon(st), trunc(s.Title, lw-4)), lw))
+		}
+		list.WriteString(line + "\n")
+	}
+	list.WriteString("\n" + dim.Render(m.counts()))
+	left := lipgloss.NewStyle().Width(lw).Height(m.h - 3).Render(list.String())
+	sep := dim.Render(strings.Repeat("│\n", max(0, m.h-3)))
+	body := lipgloss.JoinHorizontal(lipgloss.Top, left, " ", sep, " ", m.vp.View())
+
+	footer := dim.Render(trunc(m.msg, m.w))
+	if m.mode == modeNotes {
+		footer = bold.Render(m.msg) + " " + m.notes.View()
+	}
+	return body + "\n" + strings.Repeat("─", m.w) + "\n" + footer
+}
+
+func plainIcon(s runner.Status) string {
+	return map[runner.Status]string{runner.Passed: "✓", runner.Failed: "✗", runner.Errored: "!", runner.Skipped: "-",
+		runner.Unchecked: "?", runner.Manual: "☐", runner.Running: "▶"}[s] + strings.Repeat("·", boolInt(s == runner.Pending))
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (m *model) counts() string {
+	n := map[runner.Status]int{}
+	for _, s := range m.steps {
+		n[m.r.Results[s.ID].Status]++
+	}
+	var parts []string
+	for _, s := range []runner.Status{runner.Passed, runner.Failed, runner.Errored, runner.Unchecked, runner.Manual, runner.Skipped, runner.Pending} {
+		if n[s] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n[s], s))
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func (m *model) detail(w int) string {
+	st := m.cur()
+	res := m.r.Results[st.ID]
+	wrap := lipgloss.NewStyle().Width(w)
+	var b strings.Builder
+	head := bold.Render(st.Title) + "  " + icon(m.status(st.ID)) + " " + dim.Render(string(m.status(st.ID)))
+	if st.ExcludeFromRunAll {
+		head += dim.Render("  (excluded from run-all)")
+	}
+	b.WriteString(head + "\n")
+	b.WriteString(dim.Render(fmt.Sprintf("%s:%d · %s", filepath.Base(m.r.Plan.Path), st.Line, st.ID)) + "\n\n")
+	if st.Description != "" {
+		b.WriteString(wrap.Render(st.Description) + "\n")
+	}
+	if res.Verdict != "" || res.Notes != "" {
+		b.WriteString("\n" + bold.Render("Reviewer: ") + res.Verdict + " " + res.Notes + "\n")
+	}
+	cmds := m.commands(st)
+	var selCmd *cmdRef
+	if m.focus == focusCmds && m.cmd < len(cmds) {
+		selCmd = &cmds[m.cmd]
+	}
+	m.selLine = -1
+	for i, blk := range st.Blocks {
+		b.WriteString("\n" + rule.Render(fmt.Sprintf("── command (line %d) ", blk.Line)+strings.Repeat("─", max(0, w-22))) + "\n")
+		for j, line := range strings.Split(strings.TrimRight(blk.Code, "\n"), "\n") {
+			if selCmd != nil && selCmd.block == i && j+1 >= selCmd.StartLine && j+1 <= selCmd.EndLine {
+				if m.selLine < 0 {
+					m.selLine = strings.Count(b.String(), "\n")
+				}
+				b.WriteString(selSty.Render("▸ "+line) + "\n")
+				continue
+			}
+			b.WriteString(codeSty.Render("  "+line) + "\n")
+		}
+		if r := m.cmdRun; r != nil && r.step == st.ID && r.block == i {
+			label := fmt.Sprintf("  ── output of one command, line %d (exit %d); the step's checks didn't run", blk.Line+r.cmd.StartLine, r.br.Exit)
+			b.WriteString(rule.Render(label) + "\n")
+			writeOutput(&b, r.br)
+		} else if m.cmdRunning && selCmd != nil && selCmd.block == i && m.liveDir != "" {
+			out, errOut := shell.Live(m.liveDir)
+			b.WriteString(rule.Render("  ── output of one command (running…)") + "\n" + m.r.Redact(out))
+			if errOut != "" {
+				b.WriteString(errSty.Render(m.r.Redact(errOut)))
+			}
+		}
+		if blk.Expect != nil {
+			b.WriteString(dim.Render("  expect:") + "\n" + indent(strings.TrimRight(blk.Expect.Text, "\n"), "    ") + "\n")
+		}
+		if len(blk.Asserts) > 0 {
+			b.WriteString(dim.Render("  assert:") + "\n" + indent(strings.Join(blk.Asserts, "\n"), "    ") + "\n")
+		}
+		// While the step runs, show its finished blocks and the live one;
+		// otherwise, its recorded result.
+		stepRunning := m.running == st.ID && !m.cmdRunning
+		blocks := res.Blocks
+		if stepRunning {
+			blocks = m.liveBlocks
+		}
+		var br *runner.BlockResult
+		if i < len(blocks) {
+			br = blocks[i]
+		}
+		live := stepRunning && i == len(blocks)
+		switch {
+		case live && m.liveDir != "":
+			out, errOut := shell.Live(m.liveDir)
+			b.WriteString(rule.Render("  ── output (running…)") + "\n")
+			b.WriteString(m.r.Redact(out))
+			if errOut != "" {
+				b.WriteString(errSty.Render(m.r.Redact(errOut)))
+			}
+		case br != nil:
+			b.WriteString(rule.Render(fmt.Sprintf("  ── output (exit %d)", br.Exit)) + "\n")
+			writeOutput(&b, br)
+			for _, c := range br.Checks {
+				mark := okSty.Render("  ✓ ")
+				if !c.Pass {
+					mark = errSty.Render("  ✗ ")
+				}
+				b.WriteString(mark + c.Check + "\n")
+				if !c.Pass && c.Message != "" {
+					b.WriteString(indent(strings.TrimRight(c.Message, "\n"), "      ") + "\n")
+				}
+			}
+		}
+	}
+	if !st.Automated() {
+		b.WriteString("\n" + warnSty.Render("Manual step: follow the description, then press p (pass) or f (fail).") + "\n")
+	}
+	return b.String()
+}
+
+func indent(s, pre string) string {
+	if s == "" {
+		return ""
+	}
+	return pre + strings.ReplaceAll(s, "\n", "\n"+pre)
+}
+
+func trunc(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	if n < 2 {
+		return string(r[:n])
+	}
+	return string(r[:n-1]) + "…"
+}
+
+func padRight(s string, n int) string {
+	if l := lipgloss.Width(s); l < n {
+		return s + strings.Repeat(" ", n-l)
+	}
+	return s
+}
+
+// status is what to show for a step: running, else its recorded status.
+func (m *model) status(id string) runner.Status {
+	if m.running == id {
+		return runner.Running
+	}
+	return m.r.Results[id].Status
+}
+
+func writeOutput(b *strings.Builder, br *runner.BlockResult) {
+	if br.Stdout != "" {
+		b.WriteString(strings.TrimRight(br.Stdout, "\n") + "\n")
+	}
+	if br.Stderr != "" {
+		b.WriteString(errSty.Render(strings.TrimRight(br.Stderr, "\n")) + "\n")
+	}
+	if br.Error != "" {
+		b.WriteString(errSty.Render("  error: "+br.Error) + "\n")
+	}
+}
+
+// ---- single commands ----
+
+type focus int
+
+const (
+	focusSteps focus = iota // ↑/↓ move between steps
+	focusCmds               // ↑/↓ move between the selected step's commands
+)
+
+// cmdRef is one command of a step: which block, and where in it.
+type cmdRef struct {
+	block int
+	plan.Command
+}
+
+// commands lists the step's commands across all its blocks.
+func (m *model) commands(st *plan.Step) []cmdRef {
+	var out []cmdRef
+	for i, b := range st.Blocks {
+		for _, c := range plan.Commands(b.Code) {
+			out = append(out, cmdRef{i, c})
+		}
+	}
+	return out
+}
+
+// cmdResult is the last single command run, shown under its block.
+type cmdResult struct {
+	step  string
+	block int
+	cmd   plan.Command
+	br    *runner.BlockResult
+}
+
+type cmdDoneMsg struct{ res *cmdResult }
+
+// runCommand runs one command of a step in the shared shell. The step's
+// checks don't run and its status doesn't change.
+func (m *model) runCommand(st *plan.Step, i int) tea.Cmd {
+	cmds := m.commands(st)
+	if i >= len(cmds) {
+		return nil
+	}
+	c := cmds[i]
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	m.running, m.cmdRunning, m.liveDir, m.cmdRun = st.ID, true, "", nil
+	m.msg = "running one command · ctrl+c: interrupt · tab: shell"
+	m.refresh()
+	events, r, opts := m.events, m.r, m.opts
+	return func() tea.Msg {
+		defer cancel()
+		br := r.RunSnippet(ctx, c.Text+"\n", opts, func(d string) { events <- blockStartMsg{d} })
+		return cmdDoneMsg{&cmdResult{step: st.ID, block: c.block, cmd: c.Command, br: br}}
+	}
+}
+
+func (m *model) cmdDone(msg cmdDoneMsg) {
+	m.running, m.cmdRunning, m.liveDir = "", false, ""
+	m.cmdRun = msg.res
+	if msg.res.br.Error != "" {
+		m.msg = "the command errored: " + msg.res.br.Error
+	} else {
+		m.msg = fmt.Sprintf("ran the selected command (exit %d) · r: run the whole step with its checks", msg.res.br.Exit)
+	}
+	m.refresh()
+}
+
+// copyCommands copies the selected command, or with the step list in
+// focus, all of the step's commands.
+func (m *model) copyCommands(st *plan.Step) {
+	var text string
+	if cmds := m.commands(st); m.focus == focusCmds && m.cmd < len(cmds) {
+		text = cmds[m.cmd].Text
+	} else {
+		var parts []string
+		for _, b := range st.Blocks {
+			parts = append(parts, strings.TrimRight(b.Code, "\n"))
+		}
+		text = strings.Join(parts, "\n")
+	}
+	if text == "" {
+		m.msg = "nothing to copy: this step has no commands"
+		return
+	}
+	if err := m.copy(text); err != nil {
+		m.msg = "copy failed: " + err.Error()
+		return
+	}
+	n := strings.Count(text, "\n") + 1
+	m.msg = fmt.Sprintf("copied %d line%s to the clipboard", n, map[bool]string{true: "", false: "s"}[n == 1])
+}
+
+// copyToClipboard is the default for model.copy: the system clipboard
+// (pbcopy, xclip, wl-copy…), else tmux's buffer (which tmux passes on to
+// the terminal's clipboard when set-clipboard is on), else OSC 52.
+func copyToClipboard(s string) error {
+	if err := clipboard.WriteAll(s); err == nil {
+		return nil
+	}
+	if os.Getenv("TMUX") != "" {
+		c := exec.Command("tmux", "load-buffer", "-w", "-")
+		c.Stdin = strings.NewReader(s)
+		if err := c.Run(); err == nil {
+			return nil
+		}
+	}
+	if _, err := osc52.New(s).WriteTo(os.Stderr); err != nil {
+		return errors.New("no clipboard available")
+	}
+	return nil
+}
