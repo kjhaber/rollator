@@ -31,6 +31,12 @@ type Session interface {
 	Run(ctx context.Context, code string) (Result, error)
 	// Vars reads shell variables, exported or not.
 	Vars(ctx context.Context, names []string) (map[string]string, error)
+	// Snapshot captures the shell's variables, functions and working
+	// directory, as bash code that Restore can replay in another session,
+	// leaving out the variables named in exclude. It shows nothing.
+	Snapshot(ctx context.Context, exclude []string) ([]byte, error)
+	// Alive reports whether the shell can still run blocks.
+	Alive() bool
 	Close() error
 }
 
@@ -141,4 +147,39 @@ func notify(ch chan<- string, dir string) {
 		ch <- dir
 	}
 	close(ch)
+}
+
+// snapshotCode prints the shell's state as bash code: every variable
+// (with its attributes: exported, array, integer...) and function, then a
+// cd to the working directory. It leaves out bash's own variables, the
+// terminal's, rollator's helpers (named __*) and the names in exclude. It
+// runs in a subshell, so it changes nothing.
+func snapshotCode(exclude []string) string {
+	skip := strings.Join(exclude, " ")
+	return `(
+for __rn in $(compgen -v); do
+  case $__rn in
+    __*|_|BASH*|FUNCNAME|GROUPS|PIPESTATUS|LINENO|RANDOM|SRANDOM|SECONDS|EPOCH*|HISTCMD|HIST*|PPID|UID|EUID|SHELLOPTS|SHLVL|COLUMNS|LINES|PS0|PS1|PS2|PS3|PS4|PROMPT_COMMAND|OPTIND|OPTARG|OPTERR|COMP_*|DIRSTACK|MAILCHECK|PWD|OLDPWD|TERM|TMUX|TMUX_PANE) continue;;
+  esac
+  case " ` + skip + ` " in *" $__rn "*) continue;; esac
+  declare -p "$__rn" 2>/dev/null
+done
+for __rn in $(compgen -A function); do
+  case $__rn in __*) continue;; esac
+  declare -f "$__rn"
+done
+printf 'cd -- %q\n' "$PWD"
+)
+`
+}
+
+// Restore replays a snapshot file (from Snapshot) in s. Lines bash
+// refuses, such as a readonly variable, are skipped quietly.
+func Restore(ctx context.Context, s Session, file string) error {
+	r, err := s.Run(ctx, "source "+q(file)+" 2>/dev/null\ntrue\n")
+	if err != nil {
+		return err
+	}
+	os.RemoveAll(r.Dir)
+	return nil
 }

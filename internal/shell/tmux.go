@@ -25,7 +25,7 @@ type Tmux struct {
 
 // rc sets up the pane's shell. The typed line for block N is
 //
-//	__rp N ROWS; source "$__RD/cmd.sh" </dev/null > >(tee …stdout) 2> >(tee …stderr >&2); __rx $?
+//	__rp N ROWS WIDTH; source "$__RD/cmd.sh" </dev/null > >(tee …stdout) 2> >(tee …stderr >&2); __rx $?
 //
 // __rp erases that line (ROWS rows) and prints "$ " and the block's code, so
 // the pane looks as if the person had pasted the command. tee shows output
@@ -72,8 +72,15 @@ __rollator_prompt() {
 PROMPT_COMMAND=__rollator_prompt
 : >"$__RB/ready"
 __rp() {
-  __RD="$__RB/block-$(printf '%03d' "$1")"; __RQ=$3
-  printf '\e[%sA\r\e[J' "$2"
+  __RD="$__RB/block-$(printf '%03d' "$1")"; __RQ=$4
+  local up=$2 p
+  # A quiet run also erases the prompt's first line (the next prompt
+  # repeats it): as many rows as it takes at this width ($3).
+  if [ -n "$__RQ" ]; then
+    p="rollator ${PWD/#"$HOME"/\~}${__R_INFO}"
+    if [ "${3:-0}" -gt 0 ]; then up=$(( up + (${#p} + $3 - 1) / $3 )); else up=$(( up + 1 )); fi
+  fi
+  printf '\e[%sA\r\e[J' "$up"
   [ -n "$__RQ" ] || { printf '$ '; cat "$__RD/cmd.sh"; [ -z "$(tail -c1 "$__RD/cmd.sh")" ] || echo; }
 }
 __rx() {
@@ -158,12 +165,11 @@ func (t *Tmux) run(ctx context.Context, code string, started chan<- string, quie
 	if quiet {
 		rest = ` q; source "$__RD/cmd.sh" </dev/null >"$__RD/stdout" 2>"$__RD/stderr"; __rx $?`
 	}
+	w := t.width()
 	head := fmt.Sprintf(" __rp %d ", t.number(dir))
-	rows := t.rows(len("$ ") + len(head) + 2 + len(rest)) // the prompt's last line is "$ "
-	if quiet {
-		rows++ // also erase the prompt's first line, which the next prompt repeats
-	}
-	line := head + strconv.Itoa(rows) + rest
+	tail := fmt.Sprintf(" %d", w) + rest
+	up := rows(len("$ ")+len(head)+2+len(tail), w) // the prompt's last line is "$ "
+	line := head + strconv.Itoa(up) + tail
 	if err := t.send("-l", line); err != nil {
 		return r, err
 	}
@@ -225,11 +231,19 @@ func (t *Tmux) number(dir string) int {
 	return n
 }
 
-// rows is how many pane rows a typed line of n columns takes.
-func (t *Tmux) rows(n int) int {
+// width is the pane's width in columns, or 0 if tmux won't say.
+func (t *Tmux) width() int {
 	out, err := exec.Command("tmux", "display-message", "-p", "-t", t.Pane, "#{pane_width}").Output()
 	w, _ := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil || w <= 0 {
+	if err != nil || w < 0 {
+		return 0
+	}
+	return w
+}
+
+// rows is how many rows of a w-wide pane a typed line of n columns takes.
+func rows(n, w int) int {
+	if w <= 0 {
 		return 1
 	}
 	return (n + w - 1) / w
@@ -302,3 +316,14 @@ var (
 		"SHELLOPTS": true, "UID": true, "EUID": true, "PPID": true, "PS1": true, "PROMPT_COMMAND": true,
 	}
 )
+
+func (t *Tmux) Snapshot(ctx context.Context, exclude []string) ([]byte, error) {
+	r, err := t.run(ctx, snapshotCode(exclude), nil, true)
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(r.Dir)
+	return []byte(r.Stdout()), nil
+}
+
+func (t *Tmux) Alive() bool { return t.alive() }

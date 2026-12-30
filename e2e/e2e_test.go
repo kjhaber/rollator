@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -148,17 +149,24 @@ func TestQuitRunsCleanup(t *testing.T) {
 	x.noLeftovers()
 }
 
-// Quitting without cleanup leaves what the plan made, by design, but the
-// background processes go with the shell pane.
+// Quitting without cleanup leaves what the plan made, by design, and a
+// record of the unfinished run: `rollator cleanup` finishes it later, in
+// a fresh shell restored from the run's variables.
 func TestQuitWithoutCleanup(t *testing.T) {
 	x := start(t, plan(t, life))
 	x.keys("Enter")
 	x.waitUI("1 passed")
 	x.quit(false)
-	if names := leftNames(x); len(names) != 1 {
+	if names := leftNames(x); len(names) != 1 || !strings.HasPrefix(names[0], "life.") {
 		t.Errorf("TMPDIR holds %v; want just the plan's scratch directory", names)
 	}
-	clearTmp(x)
+	x.waitUI("rollator cleanup")
+
+	x.launch("cleanup", x.planPath)
+	x.waitUIRe(regexp.MustCompile(`✓\s+Cleanup`))
+	if st := x.exited(); st != 0 {
+		t.Errorf("rollator cleanup exited %d", st)
+	}
 	x.noLeftovers()
 }
 
@@ -262,4 +270,111 @@ func TestHelpAndAbout(t *testing.T) {
 	x.waitUI("1 passed")
 	x.quit(true)
 	x.noLeftovers()
+}
+
+// Headless runs clean up when stopped: Ctrl-C at the terminal, SIGTERM,
+// or the terminal closing (SIGHUP). Ctrl-C and SIGTERM also report it.
+func TestRunCleansUpWhenStopped(t *testing.T) {
+	for _, how := range []string{"ctrl-c", "sigterm", "hangup"} {
+		t.Run(how, func(t *testing.T) {
+			x := newTerm(t)
+			p := plan(t, life)
+			x.launch("run", "--include", "3-slow", p)
+			x.waitShellless("3. Slow")
+			pid := x.pid()
+			switch how {
+			case "ctrl-c":
+				x.must("send-keys", "-t", x.ui, "C-c")
+			case "sigterm":
+				x.signal(syscall.SIGTERM)
+			case "hangup":
+				x.must("kill-pane", "-t", x.ui) // the terminal goes away
+			}
+			x.gone(pid)
+			if how != "hangup" {
+				x.waitUI("Cleanup")
+				if st, want := x.exited(), map[string]int{"ctrl-c": 130, "sigterm": 143}[how]; st != want {
+					t.Errorf("exit %d, want %d", st, want)
+				}
+			}
+			x.noLeftovers()
+		})
+	}
+}
+
+// The stepper cleans up when stopped by SIGTERM (in its shell pane), or
+// when its whole window closes and takes the shell pane with it (in a
+// fresh shell restored from the run's variables).
+func TestStepCleansUpWhenStopped(t *testing.T) {
+	for _, how := range []string{"sigterm", "window-closed"} {
+		t.Run(how, func(t *testing.T) {
+			x := start(t, plan(t, life))
+			x.keys("Enter")
+			x.waitUI("1 passed")
+			pid := x.pid()
+			if how == "sigterm" {
+				x.signal(syscall.SIGTERM)
+				if st := x.exited(); st != 143 {
+					t.Errorf("exit %d, want 143", st)
+				}
+			} else {
+				x.must("kill-window", "-t", x.ui)
+			}
+			x.gone(pid)
+			x.noLeftovers()
+		})
+	}
+}
+
+// A run that never got to clean up (rollator was killed outright) is
+// found later: `rollator step` offers to run its cleanup first, `rollator
+// run` warns, and `rollator cleanup` runs it. Each also closes the dead
+// run's shell pane.
+func TestOrphanedRun(t *testing.T) {
+	kill := func(t *testing.T) (*term, string) {
+		x := start(t, plan(t, life))
+		x.keys("Enter")
+		x.waitUI("1 passed")
+		pid := x.pid()
+		x.signal(syscall.SIGKILL)
+		x.gone(pid)
+		return x, x.planPath
+	}
+	t.Run("cleanup", func(t *testing.T) {
+		x, p := kill(t)
+		old := x.shell
+		x.launch("cleanup", p)
+		x.waitUIRe(regexp.MustCompile(`✓\s+Cleanup`))
+		if st := x.exited(); st != 0 {
+			t.Errorf("exit %d", st)
+		}
+		x.shell = old
+		x.noLeftovers()
+	})
+	t.Run("step offers it", func(t *testing.T) {
+		x, p := kill(t)
+		old := x.shell
+		x.launch("step", p)
+		x.waitUI("Run that cleanup now?")
+		x.must("send-keys", "-t", x.ui, "y", "Enter")
+		x.findShell()
+		x.waitUI("enter: run")
+		if out, err := x.tmux("display", "-p", "-t", old, "#{pane_id}"); err == nil && strings.TrimSpace(out) == old {
+			t.Errorf("the dead run's shell pane %s is still open", old)
+		}
+		x.keys("Enter")
+		x.waitUI("1 passed")
+		x.quit(true)
+		x.noLeftovers()
+	})
+	t.Run("run warns", func(t *testing.T) {
+		x, p := kill(t)
+		x.launch("run", p)
+		x.waitUI("rollator cleanup")
+		x.exited()
+		x.launch("cleanup", p)
+		x.waitUIRe(regexp.MustCompile(`✓\s+Cleanup`))
+		x.exited()
+		x.noLeftovers()
+	})
 }

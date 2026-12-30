@@ -9,6 +9,7 @@ make all                                    # vet, test (end-to-end tests need t
 bin/rollator list examples/kv-demo.md       # show the steps it found
 bin/rollator step PLAN.md                   # interactive; inside tmux, the shell gets a pane below
 bin/rollator run --report-json r.json PLAN.md   # headless; exit 1 on failure
+bin/rollator cleanup PLAN.md                # run the cleanup of an earlier run that was killed first
 ```
 
 `examples/kv-demo.md` tests a toy key-value CLI (`examples/kv.sh`) and a small HTTP server, and shows every kind of step the format has. Run it from the repo root: `bin/rollator step examples/kv-demo.md` (it needs `jq`, `curl` and `python3`). `make all` also runs it headless as a test.
@@ -18,5 +19,7 @@ See [docs/design.md](docs/design.md) for the format, architecture and what the p
 Status: prototype.
 
 In the stepper: `enter` runs a step and stays on it so you can read the result, while `n` (or `shift+enter`, in terminals that report it) runs it and moves on to the next step once it passes. `a` keeps going until something needs you. `→` picks single commands (`enter` runs just that one, `n` runs it and picks the next), `r`/`R` run the whole step (staying, or moving on), `c` copies, and `t` shows or hides timestamps. `p`/`f` record your verdict with notes, `u` accepts the output as the expected snapshot, `tab` jumps to the shell, and `?` opens a Help screen with every key, and `a` there shows About.
+
+Stopping a run never skips its cleanup. Ctrl-C, `kill` and closing the terminal all interrupt the running block and then run the plan's Cleanup (a second signal exits at once). If rollator is killed outright, the next `rollator step` offers to run the old run's cleanup, `rollator run` says so, and `rollator cleanup PLAN.md` runs it.
 
 License: MIT (see [LICENSE](LICENSE)).

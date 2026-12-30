@@ -50,6 +50,7 @@ type model struct {
 	liveBlocks []*runner.BlockResult // the running step's finished blocks
 	queue      []*plan.Step          // run-all: what's left
 	quitting   bool                  // running cleanup on the way out
+	signalled  bool                  // got a signal: quit as soon as the shell is free
 	helpTop    int                   // the Help screen's scroll offset
 	frame      int                   // the About screen's animation frame
 
@@ -95,13 +96,26 @@ type (
 
 // Run runs the stepper until the person quits, and returns the report.
 // With times false, block timings start hidden (t shows them).
-func Run(r *runner.Runner, opts runner.Options, times bool) (*runner.Report, error) {
+// When ctx ends (rollator got SIGINT, SIGTERM or SIGHUP), the stepper
+// interrupts any running step and quits, without running cleanup: the
+// caller does that, in whatever shell still works.
+func Run(ctx context.Context, r *runner.Runner, opts runner.Options, times bool) (*runner.Report, error) {
 	m := newModel(r, opts)
 	if !times {
 		m.times = false
 		m.setShellTimes(false)
 	}
-	p := tea.NewProgram(m)
+	// Signals are the caller's: Bubble Tea would just quit on them.
+	p := tea.NewProgram(m, tea.WithoutSignalHandler())
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			p.Send(signalMsg{})
+		case <-done:
+		}
+	}()
 	if _, err := p.Run(); err != nil {
 		return nil, err
 	}
@@ -164,8 +178,20 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case snapshotMsg:
 		msg.reply <- m.render()
 		return m, nil
+	case signalMsg:
+		m.signalled, m.queue = true, nil
+		if m.running != "" {
+			m.cancel() // quit once the shell is free: stepDone or cmdDone
+			m.msg = "stopping…"
+			m.refresh()
+			return m, nil
+		}
+		return m, tea.Quit
 	case cmdDoneMsg:
 		m.cmdDone(msg)
+		if m.signalled {
+			return m, tea.Quit
+		}
 		return m, nil
 	case editDoneMsg:
 		return m, m.editDone(msg)
@@ -441,6 +467,9 @@ func (m *model) stepDone(msg stepDoneMsg) tea.Cmd {
 	}
 	m.running, m.liveDir, m.liveBlocks = "", "", nil
 	m.refresh()
+	if m.signalled {
+		return tea.Quit
+	}
 	switch msg.res.Status {
 	case runner.Passed:
 		m.msg = "passed"
@@ -1047,3 +1076,6 @@ func FormatDuration(d time.Duration) string {
 // v2 redraws only changed cells, so its output stream doesn't hold whole
 // lines to search.
 type snapshotMsg struct{ reply chan<- string }
+
+// signalMsg says rollator got a signal (see Run).
+type signalMsg struct{}

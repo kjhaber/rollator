@@ -130,3 +130,15 @@ func TestExampleSetupRerunLeavesNothing(t *testing.T) {
 		os.RemoveAll(d)
 	}
 }
+
+// Run records go to a scratch state directory, never the user's.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "rollator-state-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("ROLLATOR_STATE_DIR", dir)
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}

@@ -109,11 +109,12 @@ The unchecked status lets prose-only plans run in CI on day one, as smoke tests.
 ## Architecture
 
 ```
-cmd/rollator        CLI: step | run | list; flags; text output
+cmd/rollator        CLI: step | run | list | cleanup; flags; signals; text output
 internal/plan       line-based parser (headings + fences, exact line numbers) and AcceptExpect rewriting
 internal/check      expect snapshots (wildcards, diff) and assert one-liners (gojq)
 internal/shell      Session: one persistent bash; Pipe (headless) and Tmux (visible pane) backends
 internal/runner     step order, checks per block, statuses, redaction, verdicts, JSON/JUnit reports
+internal/state      records of runs in progress, for cleaning up after one that was killed
 internal/tui        Bubble Tea stepper (tests: teatest, golden layout in testdata/)
 e2e                 the built binary in a private tmux server, driven with real keys
 ```
@@ -134,7 +135,17 @@ source "$D/cmd.sh" </dev/null >"$D/stdout" 2>"$D/stderr"; <record $? in $D/exit>
 There are two backends with one protocol:
 
 - **Pipe** (for `run`, or `step` outside tmux): `bash --norc` reads lines on stdin. Completion is a marker line on bash's own stdout. A timeout sends SIGINT, then SIGKILL, to bash's children only, so the session and its state survive.
-- **Tmux** (for `step` inside tmux): bash runs in a pane split below the TUI, a third of the window high. Rollator types a short line (` __rp N ROWS; source …; __rx $?`). A shell helper erases it and prints `$ ` and the block's code, so the pane looks exactly as if the person had pasted the command. Output streams live through `tee`, which also keeps the copies rollator checks. Completion is the exit file appearing (then rollator waits briefly for the `tee` copies to finish). The pane gets rollator's environment, as the pipe backend does, rather than the tmux server's: rollator writes it to a private file that the pane's rc reads and deletes, so values never appear on a command line. Rollator waits for the pane's bash to say it's ready before typing anything. A timeout sends `C-c`. **The pane is the same shell**, so `tab` puts you in it with every plan variable set. This turned out to be the prototype's best feature.
+- **Tmux** (for `step` inside tmux): bash runs in a pane split below the TUI, a third of the window high. Rollator types a short line (` __rp N ROWS WIDTH; source …; __rx $?`). A shell helper erases it and prints `$ ` and the block's code, so the pane looks exactly as if the person had pasted the command. Output streams live through `tee`, which also keeps the copies rollator checks. Completion is the exit file appearing (then rollator waits briefly for the `tee` copies to finish). The pane gets rollator's environment, as the pipe backend does, rather than the tmux server's: rollator writes it to a private file that the pane's rc reads and deletes, so values never appear on a command line. Rollator waits for the pane's bash to say it's ready before typing anything. A timeout sends `C-c`. **The pane is the same shell**, so `tab` puts you in it with every plan variable set. This turned out to be the prototype's best feature.
+
+### Stopping, and runs that never cleaned up
+
+Cleanup must run however a run ends: a plan's servers and scratch files otherwise outlive it, and the next run can quietly talk to a stale server.
+
+- **Signals.** Ctrl-C (SIGINT), `kill` (SIGTERM) and the terminal closing (SIGHUP) interrupt the running block and then run Cleanup, in both `run` and `step`. A second signal exits at once. Rollator exits 128 plus the signal's number (130 for Ctrl-C), like a shell. The headless shell runs in its own process group, so a terminal's Ctrl-C or hangup reaches only rollator, which then interrupts the block itself and keeps the shell for Cleanup. The stepper handles signals itself (not Bubble Tea, which would just quit): it stops the running step and quits, and Cleanup then runs in the shell pane.
+- **Run records.** While a plan that has a Cleanup step runs, rollator keeps a record of it in `$XDG_STATE_HOME/rollator/runs/` (by default `~/.local/state/rollator/runs/`; `ROLLATOR_STATE_DIR` overrides it), readable only by the user. The record holds the plan, working directory, rollator's PID, its scratch directory and tmux shell pane. It also holds a snapshot of the shell after every step: the shell's variables (with their attributes), functions and working directory, as bash code. The snapshot leaves out `redact` variables, and bash's and rollator's own. The record is removed once Cleanup has run. Quitting the stepper without cleanup keeps it.
+- **A shell that died** (the whole tmux window closed, or a block ran `exit`) is replaced for Cleanup by a fresh hidden bash, restored from the snapshot. Cleanup that kills servers by PID (`kill "$HTTP_PID"`) works there; job specs like `%1` don't.
+- **Orphans.** A record whose rollator is gone (`kill -9`, a crash, a reboot) is found on the next start for that plan, on that host. `rollator step` asks whether to run its Cleanup first. `rollator run` prints a warning (never runs it unasked, in CI). `rollator cleanup PLAN` runs it, in a restored shell. Each also closes the old run's shell pane, if it's still open and still that run's, and removes its scratch directory.
+- **Limits.** A reused PID makes a dead run look alive until that process ends. Values in the snapshot that aren't `redact` variables are on disk until Cleanup runs, in a directory only the user can read. A Cleanup step that needs a secret must read it again itself.
 
 ### Secrets
 
@@ -186,7 +197,7 @@ The prototype was tried on an existing hand-written testplan for an HTTP job-que
 2. **Prose expectations drift from reality, so `u` is essential.** One step's prose showed a JSON response and a status code on one line, but the server ends its JSON with a newline. An expect block written from the prose was wrong. Expected workflow: agents write plans with prose and loose checks, a person runs them and freezes good output with `u`, and CI runs them `--strict` from then on.
 3. **Unordered output needs a better tool than a list of `contains`.** Two steps fan out work in parallel, so line order varies, and each needed 5–9 assert lines. Proposed: `expect {order=any}`, which matches lines as a multiset.
 4. **Sleeps are the plans' main flakiness and slowness.** Steps that wait on async work used `sleep 3`. Proposed: `{retry=10s}` on a block, which reruns it until its checks pass or the time runs out. This needs blocks to be idempotent, which plans should state.
-5. **Killing rollator without cleanup leaves servers running.** A killed tmux session left the plan's server listening on its fixed port. The next run quietly talked to the stale server, and its first step failed with confusing output. Needed: run cleanup on SIGHUP, SIGTERM and SIGINT, and record the run's state in a file so the next start can say "a previous run didn't clean up; run its cleanup?" Plans can help themselves by using a free port, as the kv example does.
+5. **Killing rollator without cleanup leaves servers running.** A killed tmux session left the plan's server listening on its fixed port. The next run quietly talked to the stale server, and its first step failed with confusing output. Needed: run cleanup on SIGHUP, SIGTERM and SIGINT, and record the run's state in a file so the next start can say "a previous run didn't clean up; run its cleanup?" Plans can help themselves by using a free port, as the kv example does. (Since done: see "Stopping, and runs that never cleaned up".)
 6. **Slug IDs from long headings are unwieldy** (`8-the-owner-approves-through-the-ui-and-the-loop-commits`). Cap them at about 4 words, or use the heading's number (`8`).
 7. **Rollator's own shell plumbing must be invisible.** The first tmux transcript was unreadable: long `source '/var/folders/…'` lines. That led to the short self-erasing line and the helpers above.
 8. **Line-based parsing was enough,** and it gives exact line numbers for errors and for `u` rewrites. goldmark (or glamour, for rendering prose in the TUI) can come later for display only.
@@ -214,7 +225,7 @@ The prototype was tried on an existing hand-written testplan for an HTTP job-que
 ## Roadmap from here
 
 1. **Harden the prototype.**
-   - Run cleanup on signals, and record run state so orphaned runs are detected.
+   - Done: cleanup runs on SIGINT, SIGTERM and SIGHUP in both modes, and run records let a later rollator clean up after one that was killed (see "Stopping, and runs that never cleaned up"). The end-to-end suite covers each way of stopping, and `kill -9` followed by each way of cleaning up.
    - Done: the runner reports progress through hooks and returns results for the TUI to record, so the TUI never reads state another goroutine writes. The data race the prototype had is gone, and `make all` runs the tests with `-race`.
    - Done: teatest tests drive the TUI in-process (keys in, screen text, final state and plan file out), plus a golden file for the layout.
    - Done: an end-to-end suite (`e2e/`, part of `make all`, or `make e2e` alone) runs the built binary in a private tmux server and sends real keys, `shift+enter` included. It reads both the stepper and the shell pane, and after every scenario checks that the shell pane closed, TMPDIR is empty, nothing is still running, and bash printed no errors. It found three bugs the other tests couldn't: re-running the example's Setup leaked its scratch directory and server, the shell pane didn't get rollator's environment, and rollator could type into the pane before bash had started.

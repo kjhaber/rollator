@@ -7,14 +7,15 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/kjhaber/rollator/internal/plan"
 	"github.com/kjhaber/rollator/internal/runner"
 	"github.com/kjhaber/rollator/internal/shell"
+	"github.com/kjhaber/rollator/internal/state"
 	"github.com/kjhaber/rollator/internal/tui"
 )
 
@@ -24,6 +25,7 @@ Usage:
   rollator step [flags] PLAN.md   step through a plan interactively (TUI)
   rollator run  [flags] PLAN.md   run every step without stopping (CI)
   rollator list PLAN.md           show the steps rollator found
+  rollator cleanup PLAN.md        run the cleanup of earlier runs that stopped before it
   rollator PLAN.md                step on a terminal; run when CI is set or output isn't a terminal
 
 Flags:
@@ -46,7 +48,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	mode := ""
 	if len(args) > 0 {
 		switch args[0] {
-		case "step", "run", "list":
+		case "step", "run", "list", "cleanup":
 			mode, args = args[0], args[1:]
 		}
 	}
@@ -94,6 +96,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		list(p, stdout)
 		return 0
 	}
+	opts := runner.Options{Strict: *strict, Include: includes, Timeout: *timeout}
+	abs, _ := filepath.Abs(path)
+	store := &state.Store{Dir: state.DefaultDir()}
+	if mode == "cleanup" {
+		return cleanupCommand(store, p, abs, path, opts, stdout, stderr)
+	}
+	orphans(store, p, abs, path, mode, opts, stdout, stderr)
 
 	workdir := *dir
 	if workdir == "" {
@@ -106,7 +115,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	defer os.RemoveAll(scratch)
 
-	opts := runner.Options{Strict: *strict, Include: includes, Timeout: *timeout}
+	// While a plan with cleanup runs, a record of it lets a later rollator
+	// clean up if this one is killed before it can.
+	var rec *state.Run
+	if hasCleanup(p) {
+		if rec, err = store.Begin(abs, workdir, scratch); err != nil {
+			fmt.Fprintln(stderr, "rollator: can't record the run (cleanup after a crash won't be offered):", err)
+			rec = nil
+		}
+	}
+	ctx, signalled, stopWatching := watchSignals(stderr)
+	defer stopWatching()
 	var rep *runner.Report
 
 	switch mode {
@@ -117,9 +136,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		defer sess.Close()
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		defer stop()
-		rep = runAll(ctx, runner.New(p, sess), opts, stdout)
+		r := runner.New(p, sess)
+		record(r, rec, workdir, scratch)
+		rep = runAll(ctx, r, opts, stdout)
+		finish(r, rec, path, stderr)
 	case "step":
 		var sess shell.Session
 		if os.Getenv("TMUX") != "" && !*noTmux {
@@ -138,12 +158,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 			sess = pp
 		}
 		defer sess.Close()
-		rep, err = tui.Run(runner.New(p, sess), opts, !*noTimes)
+		r := runner.New(p, sess)
+		record(r, rec, workdir, scratch)
+		start := time.Now()
+		_, err := tui.Run(ctx, r, opts, !*noTimes)
 		if err != nil {
 			fmt.Fprintln(stderr, "rollator:", err)
+		}
+		// Stopped by a signal, or the stepper failed (a terminal that went
+		// away): clean up here, in the shell pane if it's still there.
+		if (err != nil || ctx.Err() != nil) && anyRan(r) && pendingCleanup(r) {
+			fmt.Fprintln(stderr, "rollator: stopped; running cleanup")
+			r.OnStepDone = func(res *runner.StepResult) { printStep(stderr, res) }
+			r.RunCleanup(ctx, opts)
+		}
+		rep = r.Report(opts, start)
+		printSummary(rep, stdout)
+		finish(r, rec, path, stderr)
+		if err != nil && ctx.Err() == nil {
 			return 2
 		}
-		printSummary(rep, stdout)
 	}
 
 	if *jsonOut != "" {
@@ -155,6 +189,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err := os.WriteFile(*junitOut, rep.JUnit(), 0o644); err != nil {
 			fmt.Fprintln(stderr, "rollator:", err)
 		}
+	}
+	if code := signalled(); code != 0 {
+		return code
 	}
 	if !rep.OK() {
 		return 1

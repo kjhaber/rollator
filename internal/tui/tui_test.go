@@ -742,3 +742,42 @@ func TestWalkerFrames(t *testing.T) {
 		}
 	}
 }
+
+// A signal (SIGTERM, SIGHUP...) quits the stepper at once when idle. It
+// doesn't run cleanup itself: the caller does, in whatever shell still
+// works.
+func TestSignalQuitsWhenIdle(t *testing.T) {
+	h := start(t, "# Demo\n\n## Setup\n\n```sh\nX=1\n```\n\n## Cleanup\n\n```sh\necho bye\n```\n")
+	h.wait("enter: run")
+	h.key("enter")
+	h.wait("1 passed")
+	h.tm.Send(signalMsg{})
+	fm := h.tm.FinalModel(t, teatest.WithFinalTimeout(10*time.Second)).(*model)
+	if !fm.signalled {
+		t.Error("model doesn't record the signal")
+	}
+	if s := fm.r.Results["cleanup"].Status; s != runner.Pending {
+		t.Errorf("cleanup = %s; the stepper shouldn't run it on a signal", s)
+	}
+}
+
+// A signal during a step interrupts it, waits for the shell to be free,
+// then quits.
+func TestSignalInterruptsARunningStep(t *testing.T) {
+	h := start(t, "# Demo\n\n## 1. Hangs\n\n```sh\nsleep 30\n```\n")
+	h.wait("enter: run")
+	h.key("enter")
+	h.wait("ctrl+c: interrupt")
+	begin := time.Now()
+	h.tm.Send(signalMsg{})
+	fm := h.tm.FinalModel(t, teatest.WithFinalTimeout(10*time.Second)).(*model)
+	if time.Since(begin) > 5*time.Second {
+		t.Errorf("took %s to quit", time.Since(begin))
+	}
+	if fm.running != "" {
+		t.Errorf("quit with %q still running", fm.running)
+	}
+	if s := fm.r.Results["1-hangs"].Status; s != runner.Errored {
+		t.Errorf("step = %s, want errored (interrupted)", s)
+	}
+}

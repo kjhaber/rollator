@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -35,6 +36,10 @@ func NewPipe(workdir, scratch string) (*Pipe, error) {
 	cmd := exec.Command("bash", "--noprofile", "--norc")
 	cmd.Dir = wd
 	cmd.Env = append(os.Environ(), "PWD="+wd)
+	// Its own process group: a Ctrl-C or hangup at the terminal goes to the
+	// terminal's foreground group, so it reaches rollator, which interrupts
+	// the block itself and keeps the session for cleanup.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -143,3 +148,21 @@ func (p *Pipe) Close() error {
 }
 
 var _ Session = (*Pipe)(nil)
+
+func (p *Pipe) Snapshot(ctx context.Context, exclude []string) ([]byte, error) {
+	r, err := p.Run(ctx, snapshotCode(exclude))
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(r.Dir)
+	return []byte(r.Stdout()), nil
+}
+
+func (p *Pipe) Alive() bool {
+	select {
+	case <-p.dead:
+		return false
+	default:
+		return true
+	}
+}

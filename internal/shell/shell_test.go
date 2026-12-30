@@ -351,3 +351,133 @@ func TestTmuxBackgroundJobThenNextBlock(t *testing.T) {
 	}
 	run(t, s, `kill "$BG"`)
 }
+
+// A snapshot of a session, restored into a fresh one, brings back what a
+// cleanup step needs: variables (exported or not, arrays too), functions,
+// the working directory. Variables to keep secret are left out, and
+// nothing about it shows in the pane.
+func TestSnapshotRestore(t *testing.T) {
+	for name, mk := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			work := t.TempDir()
+			sub := filepath.Join(work, "sub")
+			os.Mkdir(sub, 0o755)
+			s := mk(t, work)
+			defer s.Close()
+			run(t, s, `export E="exported value"; P="it's \"quoted\""; A=(one "two words"); TOKEN=s3cret
+greet() { echo "hello $1"; }
+cd sub`)
+			ctx := context.Background()
+			snap, err := s.Snapshot(ctx, []string{"TOKEN"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(snap), "s3cret") {
+				t.Fatalf("snapshot holds the redacted value:\n%s", snap)
+			}
+			if tm, ok := s.(*Tmux); ok {
+				if sc := screen(t, tm); strings.Contains(sc, "declare") || strings.Contains(sc, "compgen") {
+					t.Errorf("snapshot showed in the pane:\n%s", sc)
+				}
+			}
+
+			fresh, err := NewPipe(work, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fresh.Close()
+			file := filepath.Join(t.TempDir(), "session.sh")
+			os.WriteFile(file, snap, 0o600)
+			if err := Restore(ctx, fresh, file); err != nil {
+				t.Fatal(err)
+			}
+			r := run(t, fresh, `printf '%s|' "$E" "$P" "${A[1]}" "${TOKEN-unset}" "$(greet you)" "$PWD"; bash -c 'printf "%s|" "$E"'`)
+			want := "exported value|it's \"quoted\"|two words|unset|hello you|" + realPath(t, sub) + "|exported value|"
+			if r.Stdout() != want {
+				t.Errorf("restored session gave\n%q\nwant\n%q\nstderr: %s", r.Stdout(), want, r.Stderr())
+			}
+		})
+	}
+}
+
+func realPath(t *testing.T, p string) string {
+	t.Helper()
+	r, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// Alive tells whether the session's shell can still run blocks.
+func TestAlive(t *testing.T) {
+	for name, mk := range backends(t) {
+		t.Run(name, func(t *testing.T) {
+			s := mk(t, t.TempDir())
+			if !s.Alive() {
+				t.Fatal("new session not alive")
+			}
+			s.Close()
+			deadline := time.Now().Add(3 * time.Second)
+			for s.Alive() && time.Now().Before(deadline) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if s.Alive() {
+				t.Error("still alive after Close")
+			}
+		})
+	}
+}
+
+// The headless shell is in its own process group, so a Ctrl-C at the
+// terminal (sent to the terminal's whole foreground group) reaches only
+// rollator, which then interrupts the block itself: the session survives
+// for cleanup.
+func TestPipeShellHasItsOwnProcessGroup(t *testing.T) {
+	p, err := NewPipe(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	r := run(t, p, `ps -o pgid= -p $$; ps -o pgid= -p $PPID`)
+	f := strings.Fields(r.Stdout())
+	if len(f) != 2 || f[0] == f[1] {
+		t.Errorf("shell and rollator process groups: %q", r.Stdout())
+	}
+}
+
+// Quiet reads erase their own line and redraw the prompt in place, even
+// when the prompt wraps (a long working directory): no partial prompt is
+// left behind.
+func TestTmuxQuietReadsWithAWrappingPrompt(t *testing.T) {
+	mk, ok := backends(t)["tmux"]
+	if !ok {
+		t.Skip("no tmux")
+	}
+	long := filepath.Join(t.TempDir(), strings.Repeat("a-rather-long-directory-name-", 5))
+	if err := os.MkdirAll(long, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := mk(t, long).(*Tmux)
+	defer s.Close()
+	run(t, s, "echo hi")
+	for range 3 {
+		if _, err := s.Vars(context.Background(), []string{"HOME"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Snapshot(context.Background(), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sc := screen(t, s)
+	if n := strings.Count(sc, "\nrollator ") + boolInt(strings.HasPrefix(sc, "rollator ")); n != 2 {
+		t.Errorf("%d prompt lines, want 2 (before and after echo hi):\n%s", n, sc)
+	}
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

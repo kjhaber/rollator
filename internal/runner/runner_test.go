@@ -148,3 +148,70 @@ func TestBlockTiming(t *testing.T) {
 		t.Error("JSON report has no block start time")
 	}
 }
+
+const withCleanup = "# P\n\n## Setup\n\n```sh\nX=1\n```\n\n## 1. One\n\n```sh\necho one\n```\n\n## Cleanup\n\n```sh\necho cleaned\n```\n"
+
+// Checkpoint runs after every step that ran commands (so the run record's
+// snapshot stays current), but not after cleanup, and also after a step
+// that was interrupted.
+func TestCheckpointAfterEachStep(t *testing.T) {
+	r := newRunner(t, withCleanup)
+	var n int
+	r.Checkpoint = func(ctx context.Context) {
+		if ctx.Err() != nil {
+			t.Error("checkpoint given a dead context")
+		}
+		n++
+	}
+	r.RunAll(context.Background(), Options{})
+	if n != 2 {
+		t.Errorf("%d checkpoints, want 2 (setup and step 1, not cleanup)", n)
+	}
+
+	r = newRunner(t, "# P\n\n## 1. Hangs\n\n```sh\nsleep 10\n```\n")
+	n = 0
+	r.Checkpoint = func(ctx context.Context) {
+		if ctx.Err() != nil {
+			t.Error("checkpoint given a dead context")
+		}
+		n++
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	r.RunStep(ctx, r.Plan.Steps[0], Options{}, Hooks{})
+	if n != 1 {
+		t.Errorf("%d checkpoints after an interrupted step, want 1", n)
+	}
+}
+
+// RunCleanup runs the cleanup steps that haven't run, once, even after
+// the context is done.
+func TestRunCleanupRunsPendingCleanupOnce(t *testing.T) {
+	r := newRunner(t, withCleanup)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	res := r.RunCleanup(ctx, Options{})
+	if len(res) != 1 || res[0].Status != Passed || res[0].Blocks[0].Stdout != "cleaned\n" {
+		t.Fatalf("cleanup: %+v", res)
+	}
+	if again := r.RunCleanup(ctx, Options{}); len(again) != 0 {
+		t.Errorf("cleanup ran twice: %+v", again)
+	}
+}
+
+// If the shell has died, RunCleanup gets a working one from Revive first.
+func TestRunCleanupRevivesADeadShell(t *testing.T) {
+	r := newRunner(t, withCleanup)
+	r.Shell.Close()
+	fresh, err := shell.NewPipe(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fresh.Close() })
+	revived := false
+	r.Revive = func(ctx context.Context) (shell.Session, error) { revived = true; return fresh, nil }
+	res := r.RunCleanup(context.Background(), Options{})
+	if !revived || len(res) != 1 || res[0].Status != Passed {
+		t.Fatalf("revived=%v cleanup=%+v", revived, res)
+	}
+}

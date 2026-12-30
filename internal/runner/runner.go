@@ -50,6 +50,13 @@ type Runner struct {
 	OnStepStart func(*plan.Step)
 	OnStepDone  func(*StepResult)
 
+	// Optional: Checkpoint runs after each step (but cleanup) that ran
+	// commands, even an interrupted one, with a live context: it saves the
+	// run record's shell snapshot. Revive gives RunCleanup a working shell
+	// when the session's has died.
+	Checkpoint func(ctx context.Context)
+	Revive     func(ctx context.Context) (shell.Session, error)
+
 	mu      sync.Mutex        // guards Results entries being replaced
 	smu     sync.Mutex        // guards secrets
 	secrets map[string]string // redacted var name -> current value
@@ -108,6 +115,9 @@ func (r *Runner) Execute(ctx context.Context, st *plan.Step, o Options, h Hooks)
 		res.Status = Manual
 		return res
 	}
+	if st.Kind != plan.KindCleanup {
+		defer r.checkpoint(ctx)
+	}
 	start := time.Now()
 	defer func() { res.DurationMS = time.Since(start).Milliseconds() }()
 
@@ -147,6 +157,7 @@ func (r *Runner) Execute(ctx context.Context, st *plan.Step, o Options, h Hooks)
 // RunSnippet runs code (say, one command picked out of a block) in the
 // session, with redaction but no checks.
 func (r *Runner) RunSnippet(ctx context.Context, code string, o Options, started func(dir string)) *BlockResult {
+	defer r.checkpoint(ctx)
 	br, _ := r.runCheckedBlock(ctx, &plan.Block{Code: code}, o, started)
 	br.Checks = nil
 	return br
@@ -277,14 +288,13 @@ func (r *Runner) RunAll(ctx context.Context, o Options) *Report {
 	start := time.Now()
 	setupFailed := false
 	for _, st := range r.Order() {
+		if st.Kind == plan.KindCleanup {
+			continue // RunCleanup, below
+		}
 		if r.OnStepStart != nil {
 			r.OnStepStart(st)
 		}
 		switch {
-		case st.Kind == plan.KindCleanup:
-			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-			r.RunStep(cctx, st, o, Hooks{})
-			cancel()
 		case setupFailed:
 			r.Skip(st.ID, "setup failed")
 		case ctx.Err() != nil:
@@ -301,6 +311,7 @@ func (r *Runner) RunAll(ctx context.Context, o Options) *Report {
 			r.OnStepDone(r.Results[st.ID])
 		}
 	}
+	r.RunCleanup(ctx, o)
 	return r.Report(o, start)
 }
 
@@ -358,4 +369,44 @@ func kindName(k plan.Kind) string {
 		return "cleanup"
 	}
 	return "step"
+}
+
+func (r *Runner) checkpoint(ctx context.Context) {
+	if r.Checkpoint == nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	r.Checkpoint(cctx)
+}
+
+// RunCleanup runs the plan's cleanup steps that haven't run yet, each with
+// its own two minutes, even when ctx is already done (an interrupted run
+// still cleans up). If the shell has died, it asks Revive for another.
+func (r *Runner) RunCleanup(ctx context.Context, o Options) []*StepResult {
+	var out []*StepResult
+	for _, st := range r.Order() {
+		r.mu.Lock()
+		pending := st.Kind == plan.KindCleanup && r.Results[st.ID].Status == Pending
+		r.mu.Unlock()
+		if !pending {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		if !r.Shell.Alive() && r.Revive != nil {
+			if s, err := r.Revive(cctx); err == nil {
+				r.Shell = s
+			}
+		}
+		if r.OnStepStart != nil {
+			r.OnStepStart(st)
+		}
+		res := r.RunStep(cctx, st, o, Hooks{})
+		cancel()
+		if r.OnStepDone != nil {
+			r.OnStepDone(res)
+		}
+		out = append(out, res)
+	}
+	return out
 }

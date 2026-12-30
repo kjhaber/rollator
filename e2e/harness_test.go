@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -58,27 +59,30 @@ set -g history-limit 10000
 set -g status off
 `
 
-// term is one rollator session in its own tmux server.
+// term is one test's private tmux server. Window "keep" holds it open;
+// rollator runs in windows of its own, so a test can close one the way a
+// person closes a terminal window.
 type term struct {
-	t     *testing.T
-	sock  string // tmux -L socket name
-	conf  string
-	tmp   string // TMPDIR for rollator and the plan: must end empty
-	ui    string // rollator's pane
-	shell string // the shell pane rollator opens below it
+	t        *testing.T
+	sock     string // tmux -L socket name
+	conf     string
+	tmp      string // TMPDIR for rollator and the plan: must end empty
+	state    string // ROLLATOR_STATE_DIR: must end with no run records
+	ui       string // the current rollator's pane
+	planPath string // the plan start ran
+	shell    string // the shell pane it opened below, if any
 }
 
-// start runs `rollator step <plan> args...` in a fresh tmux server, with the
-// repository as working directory, and waits for the stepper and its shell
-// pane to be up.
-func start(t *testing.T, plan string, args ...string) *term {
+// newTerm starts the private tmux server.
+func newTerm(t *testing.T) *term {
 	t.Helper()
 	base := t.TempDir()
 	x := &term{
-		t:    t,
-		sock: fmt.Sprintf("rollator-e2e-%d-%d", os.Getpid(), servers.Add(1)),
-		conf: filepath.Join(base, "tmux.conf"),
-		tmp:  filepath.Join(base, "tmp"),
+		t:     t,
+		sock:  fmt.Sprintf("rollator-e2e-%d-%d", os.Getpid(), servers.Add(1)),
+		conf:  filepath.Join(base, "tmux.conf"),
+		tmp:   filepath.Join(base, "tmp"),
+		state: filepath.Join(base, "state"),
 	}
 	if err := os.WriteFile(x.conf, []byte(tmuxConf), 0o644); err != nil {
 		t.Fatal(err)
@@ -87,23 +91,67 @@ func start(t *testing.T, plan string, args ...string) *term {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { x.tmux("kill-server") })
-
-	cmd := append([]string{"new-session", "-d", "-s", "e2e", "-x", "150", "-y", "45", "-c", repoRoot,
-		"-e", "TMPDIR=" + x.tmp, "--", bin, "step", plan}, args...)
-	if out, err := x.tmux(cmd...); err != nil {
+	if out, err := x.tmux("new-session", "-d", "-s", "e2e", "-n", "keep", "-x", "150", "-y", "45", "--", "cat"); err != nil {
 		t.Fatalf("tmux new-session: %v: %s", err, out)
 	}
-	x.ui = strings.TrimSpace(x.must("display", "-p", "-t", "e2e:0.0", "#{pane_id}"))
+	return x
+}
+
+// launch runs `rollator args...` in a new window, from the repository,
+// and makes it the current rollator. It doesn't wait for anything.
+func (x *term) launch(args ...string) {
+	x.t.Helper()
+	cmd := append([]string{"new-window", "-d", "-P", "-F", "#{pane_id}", "-c", repoRoot,
+		"-e", "TMPDIR=" + x.tmp, "-e", "ROLLATOR_STATE_DIR=" + x.state, "--", bin}, args...)
+	x.ui, x.shell = strings.TrimSpace(x.must(cmd...)), ""
+}
+
+// findShell waits for the current rollator's shell pane.
+func (x *term) findShell() {
+	x.t.Helper()
 	x.waitFor("the shell pane", func() bool {
-		for _, p := range strings.Fields(x.must("list-panes", "-t", "e2e", "-F", "#{pane_id}")) {
+		out, _ := x.tmux("list-panes", "-t", x.ui, "-F", "#{pane_id}")
+		for _, p := range strings.Fields(out) {
 			if p != x.ui {
 				x.shell = p
 			}
 		}
 		return x.shell != ""
 	})
+}
+
+// start runs `rollator step <plan> args...` and waits for the stepper and
+// its shell pane to be up.
+func start(t *testing.T, plan string, args ...string) *term {
+	t.Helper()
+	x := newTerm(t)
+	x.planPath = plan
+	x.launch(append([]string{"step", plan}, args...)...)
+	x.findShell()
 	x.waitUI("enter: run")
 	return x
+}
+
+// pid is the current rollator's process id.
+func (x *term) pid() int {
+	x.t.Helper()
+	var pid int
+	fmt.Sscan(x.must("display", "-p", "-t", x.ui, "#{pane_pid}"), &pid)
+	return pid
+}
+
+// signal sends sig to the current rollator.
+func (x *term) signal(sig syscall.Signal) {
+	x.t.Helper()
+	if err := syscall.Kill(x.pid(), sig); err != nil {
+		x.t.Fatal(err)
+	}
+}
+
+// gone waits for a process to end.
+func (x *term) gone(pid int) {
+	x.t.Helper()
+	x.waitFor(fmt.Sprintf("process %d to end", pid), func() bool { return syscall.Kill(pid, 0) != nil })
 }
 
 func (x *term) tmux(args ...string) (string, error) {
@@ -230,8 +278,13 @@ func (x *term) quit(runCleanup bool) int {
 // killed so one failure doesn't leak into other tests.
 func (x *term) noLeftovers() {
 	x.t.Helper()
-	if panes := strings.Fields(x.must("list-panes", "-t", "e2e", "-F", "#{pane_id}")); len(panes) != 1 {
-		x.t.Errorf("shell pane still open after quitting: panes %v", panes)
+	if x.shell != "" {
+		if out, err := x.tmux("display", "-p", "-t", x.shell, "#{pane_id}"); err == nil && strings.TrimSpace(out) == x.shell {
+			x.t.Errorf("shell pane %s still open", x.shell)
+		}
+	}
+	if runs, _ := os.ReadDir(filepath.Join(x.state, "runs")); len(runs) > 0 {
+		x.t.Errorf("run records left: %v", runs)
 	}
 	// Give processes a moment to finish dying after a kill.
 	var procs string
@@ -327,3 +380,7 @@ func (x *term) noShellErrors() {
 		}
 	}
 }
+
+// waitShellless waits for text in the current rollator's pane, for runs
+// with no shell pane (rollator run, rollator cleanup).
+func (x *term) waitShellless(text string) { x.t.Helper(); x.waitUI(text) }
