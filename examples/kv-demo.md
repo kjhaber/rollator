@@ -5,7 +5,7 @@ rollator:
 ---
 # Testplan: kv, a toy key-value store
 
-`kv` (`examples/kv.sh`) stores keys as files under `$KV_STORE`. Setup also serves the store over HTTP with Python's static file server, so the plan can check a running service too. The plan shows each kind of step rollator knows: snapshots, assertions, an expected failure, a step with no checks, a manual step, a slow step left out of run-all, and a masked secret.
+`kv` (`examples/kv.sh`) stores keys as files under `$KV_STORE`. Setup also serves the store over HTTP with Python's static file server, so the plan can check a running service too. The plan shows each kind of step rollator knows: snapshots, assertions, an expected failure, a step with no checks, a manual step, a command stopped with Ctrl-C, advice for when a command fails, a slow step left out of run-all, and a masked secret.
 
 Needs: `bash`, `jq`, `curl`, `python3`. Run it from the rollator repo root: `rollator step examples/kv-demo.md`.
 
@@ -30,6 +30,10 @@ for _ in $(seq 50); do
   sleep 0.1
 done
 export B="http://127.0.0.1:$PORT"
+```
+
+```if-fails
+No port in `$T/http.log` means the server didn't start. Is `python3` on the PATH? `cat "$T/http.log"` says why.
 ```
 
 ## 1. Store and read a key
@@ -110,7 +114,24 @@ missing: 404
 browse: http://127.0.0.1:[..]/store/
 ```
 
-## 6. Look over the config
+```if-fails timeout
+The server isn't answering. Is it still running? `kill -0 "$HTTP_PID"` says; Setup starts it again.
+```
+
+## 6. Follow the server's log
+
+`tail -f` runs until someone stops it. `{interrupt=1s}` presses Ctrl-C after a second, as a person would once they'd seen enough, and the exit status Ctrl-C causes doesn't count against the step.
+
+```sh {name=log interrupt=1s}
+tail -f "$T/http.log"
+```
+
+```assert
+stdout contains '"GET /store/greeting HTTP/1.1" 200'
+stdout contains '"GET /store/nope HTTP/1.1" 404'
+```
+
+## 7. Look over the config
 
 This step has no checks, so rollator marks it *unchecked*: it ran and exited 0, but a person should look at it. `kv config` prints the token, which is a bug in `kv`. Rollator masks it, because the plan lists `KV_TOKEN` under `redact`.
 
@@ -118,11 +139,11 @@ This step has no checks, so rollator marks it *unchecked*: it ran and exited 0, 
 kv config
 ```
 
-## 7. Browse the store
+## 8. Browse the store
 
 A manual step: there is nothing to run. Open the `browse:` URL from step 5 in a browser and check that the listing shows `colour` and `greeting`. Then press `p` (pass) or `f` (fail) and add a note if something looks off.
 
-## 8. Compact (slow)
+## 9. Compact (slow)
 
 `kv compact` takes about 5 seconds, so `excludeFromRunAll` keeps it out of `rollator run` unless you ask for it with `--include compact`. In the TUI it runs when you select it and press enter.
 

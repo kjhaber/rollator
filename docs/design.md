@@ -21,7 +21,7 @@ An excerpt of [examples/kv-demo.md](../examples/kv-demo.md), annotated:
 ````markdown
 ---
 rollator:
-  timeout: 30s       # per command block (default 5m)
+  timeout: 30s       # per command block (default 15s; never unlimited)
   redact: [KV_TOKEN] # shell variables whose values are masked everywhere
 ---
 # Testplan: kv, a toy key-value store     <- plan title
@@ -79,6 +79,7 @@ Rules:
 - Steps titled `Setup`, `Cleanup` or `Teardown` are special, as described above. Setup and cleanup pass if they exit 0. Other steps need checks to *pass*.
 - Setup should be safe to run again: a reviewer often re-runs it, now that `enter` stays on a step. The example's Setup first stops the server and removes the scratch directory a previous run made. Make scratch directories with `mktemp -d "${TMPDIR:-/tmp}/name.XXXXXX"`: macOS's plain `mktemp -d` ignores TMPDIR.
 - `excludeFromRunAll=true` (Runme's attribute) keeps slow or costly steps out of `run` unless `--include id` is given.
+- A command fence may set `timeout=`, `signal=` and `interrupt=`, and an `if-fails` fence may follow it: see "Timeouts, stopping, and what to do next".
 
 ### Assertions
 
@@ -101,13 +102,39 @@ An `expect` fence is the command's expected stdout, compared line by line. `[..]
 
 `rollator run --update` rewrites every expect block that failed with what its command printed (redacted, as everywhere), as the stepper's `u` does for one step. Blocks without an expect block are left alone. The run still reports the failures; the next run checks the new expectations.
 
+### Timeouts, stopping, and what to do next
+
+Rollator stands in for a person at a terminal. A person doesn't retry a command on a loop. They notice that it's stuck, press Ctrl-C, and decide what to do. So rollator has no automatic retries. It has a timeout on every command and says what to do when one fails.
+
+- **Every block has a timeout.** It is the block's own `{timeout=2m}`, else `--timeout`, else the plan's `timeout:`, else 15s. Nothing is unlimited, but a long one is fine when it's stated. A bad or zero value is a parse error. A block that times out **fails** its step.
+- **Waiting is an ordinary command** that the timeout bounds. Use a tool's own wait (`curl --retry`, `docker compose up --wait`, `kubectl wait`) or a short `until …; do sleep 0.2; done` loop. A fixed `sleep 3` is the plans' main source of slowness and flakiness: plans shouldn't use it to wait for something. A real `sleep` in a plan still just runs.
+- **In `rollator run`**, nobody is watching, so the timeout stops the block with its signal: SIGINT (what Ctrl-C sends) unless the block says `{signal=TERM}` (or `KILL`, `HUP`, `QUIT`). If the command is still alive 2s later, rollator doesn't escalate. It reports what's left and how to stop it: `Command 'run-server.sh' timed out after 30s. Sending SIGINT (ctrl-c) failed to stop the process (id 123456). Recommended next step: kill process with 'kill -9 123456'.` The shell is then busy, so later steps are skipped, and Cleanup runs in a fresh shell restored from the run's snapshot. The run ends by naming any such process that is still alive.
+- **In the stepper**, a person is watching, so a timeout stops nothing. For timeouts of 10s or more, the footer counts down ("times out in 4s") once the larger of 5s and a quarter of the timeout is left (with the 15s default, from 10s in). Past the timeout, the footer says so, and the step fails when the command ends or is interrupted. Ctrl-C sends the block's signal. If the command outlives it by 2s, the footer names the process, and `K` sends it `kill -9`.
+- **`{interrupt=2s}`** sends the block's signal after that long, as a person would, for commands that run until stopped (`tail -f`, `watch`, a server in the foreground). The exit status the signal causes (130 for Ctrl-C) isn't a failure, and the checks run on what it printed.
+- **`if-fails` fences** follow a command, like `expect`. Their Markdown is shown when that command fails, errors or times out: in the stepper's detail, in `run`'s output, and in the JSON (`if_fails`) and JUnit reports. `if-fails timeout` is shown only for a timeout, in place of the general one. Other Markdown viewers show the fence as an ordinary code block.
+
+````markdown
+```sh {timeout=30s}
+docker compose up --wait
+```
+
+```if-fails timeout
+A service is still starting or unhealthy: `docker compose ps` shows which.
+```
+````
+
+How a block is stopped:
+
+- **The headless shell** sends the signal to the block's processes. For SIGINT, bash gets it too: a trap makes it leave the block once its current command ends, so a wait loop stops as it does at a terminal. Processes the block starts during the 2s grace get the signal once each, so a Ctrl-C that lands just as the block starts still reaches its command.
+- **The shell pane** types `C-c` for SIGINT, so the pane shows `^C`, and the interactive shell drops the rest of the line. Other signals go to the pane's foreground job. The `tee`s that copy output ignore Ctrl-C, so the copy of an interrupted block's output is complete.
+
 ### Step statuses
 
 | Status | Meaning | `run` exit code |
 |---|---|---|
 | passed | every check passed, or a person passed it | ok |
-| failed | a check failed, or a person failed it | fail |
-| errored | timeout, the shell died, or a bad assert line | fail |
+| failed | a check failed, it timed out, or a person failed it | fail |
+| errored | interrupted, the shell died or was busy, or a bad assert line | fail |
 | unchecked | exited 0 but the plan states no checks | ok; fails with `--strict` |
 | manual | no commands; needs a person | ok; fails with `--strict` |
 | skipped | not run (excluded, setup failed, or skipped by the reviewer) | ok |
@@ -142,8 +169,8 @@ source "$D/cmd.sh" </dev/null >"$D/stdout" 2>"$D/stderr"; <record $? in $D/exit>
 
 There are two backends with one protocol:
 
-- **Pipe** (for `run`, or `step` outside tmux): `bash --norc` reads lines on stdin. Completion is a marker line on bash's own stdout. A timeout sends SIGINT, then SIGKILL, to bash's children only, so the session and its state survive.
-- **Tmux** (for `step` inside tmux): bash runs in a pane split below the TUI, a third of the window high. Rollator types a short line (` __rp N ROWS WIDTH; source …; __rx $?`). A shell helper erases it and prints `$ ` and the block's code, so the pane looks exactly as if the person had pasted the command. Output streams live through `tee`, which also keeps the copies rollator checks. Completion is the exit file appearing (then rollator waits briefly for the `tee` copies to finish). The pane gets rollator's environment, as the pipe backend does, rather than the tmux server's: rollator writes it to a private file that the pane's rc reads and deletes, so values never appear on a command line. Rollator waits for the pane's bash to say it's ready before typing anything. A timeout sends `C-c`. **The pane is the same shell**, so `tab` puts you in it with every plan variable set. This turned out to be the prototype's best feature.
+- **Pipe** (for `run`, or `step` outside tmux): `bash --norc` reads lines on stdin. Completion is a marker line on bash's own stdout. Stopping a block signals its processes (see "Timeouts, stopping, and what to do next"), so the session and its state survive.
+- **Tmux** (for `step` inside tmux): bash runs in a pane split below the TUI, a third of the window high. Rollator types a short line (` __rp N ROWS WIDTH; source …; __rx $?`). A shell helper erases it and prints `$ ` and the block's code, so the pane looks exactly as if the person had pasted the command. Output streams live through `tee`, which also keeps the copies rollator checks. Completion is the exit file appearing (then rollator waits briefly for the `tee` copies to finish). The pane gets rollator's environment, as the pipe backend does, rather than the tmux server's: rollator writes it to a private file that the pane's rc reads and deletes, so values never appear on a command line. Rollator waits for the pane's bash to say it's ready before typing anything. Stopping a block types `C-c`. **The pane is the same shell**, so `tab` puts you in it with every plan variable set. This turned out to be the prototype's best feature.
 
 ### Stopping, and runs that never cleaned up
 
@@ -151,6 +178,7 @@ Cleanup must run however a run ends: a plan's servers and scratch files otherwis
 
 - **Signals.** Ctrl-C (SIGINT), `kill` (SIGTERM) and the terminal closing (SIGHUP) interrupt the running block and then run Cleanup, in both `run` and `step`. A second signal exits at once. Rollator exits 128 plus the signal's number (130 for Ctrl-C), like a shell. The headless shell runs in its own process group, so a terminal's Ctrl-C or hangup reaches only rollator, which then interrupts the block itself and keeps the shell for Cleanup. The stepper handles signals itself (not Bubble Tea, which would just quit): it stops the running step and quits, and Cleanup then runs in the shell pane.
 - **Run records.** While a plan that has a Cleanup step runs, rollator keeps a record of it in `$XDG_STATE_HOME/rollator/runs/` (by default `~/.local/state/rollator/runs/`; `ROLLATOR_STATE_DIR` overrides it), readable only by the user. The record holds the plan, working directory, rollator's PID, its scratch directory and tmux shell pane. It also holds a snapshot of the shell after every step: the shell's variables (with their attributes), functions and working directory, as bash code. The snapshot leaves out `redact` variables, and bash's and rollator's own. The record is removed once Cleanup has run. Quitting the stepper without cleanup keeps it.
+- **A shell that's busy** with a command that ignored its stop signal is also replaced for Cleanup: rollator never kills the command itself, but says which process it is.
 - **A shell that died** (the whole tmux window closed, or a block ran `exit`) is replaced for Cleanup by a fresh hidden bash, restored from the snapshot. Cleanup that kills servers by PID (`kill "$HTTP_PID"`) works there; job specs like `%1` don't.
 - **Orphans.** A record whose rollator is gone (`kill -9`, a crash, a reboot) is found on the next start for that plan, on that host. `rollator step` asks whether to run its Cleanup first. `rollator run` prints a warning (never runs it unasked, in CI). `rollator cleanup PLAN` runs it, in a restored shell. Each also closes the old run's shell pane, if it's still open and still that run's, and removes its scratch directory.
 - **Limits.** A reused PID makes a dead run look alive until that process ends. Values in the snapshot that aren't `redact` variables are on disk until Cleanup runs, in a directory only the user can read. A Cleanup step that needs a secret must read it again itself.
@@ -184,7 +212,8 @@ A block often holds several commands. `→` moves focus into the step's commands
 | `u` | accept the last output as the step's `expect` block (rewrites the plan file; cram/trycmd-style) |
 | `e` | edit the commands in `$EDITOR` and run the edited copy; the plan file is unchanged |
 | `tab` | focus the shell pane (tmux) |
-| `ctrl+c` | interrupt the running block |
+| `ctrl+c` | interrupt the running block (with its signal; Ctrl-C unless `{signal=}` says otherwise) |
+| `K` | `kill -9` a command that Ctrl-C didn't stop |
 | `q` | quit, offering to run cleanup first |
 | `?` | the Help screen: every key, grouped by task, with the version and home page. From it, `a` opens About (and a small animation of a man walking with his rollator). `?`, `esc` or `q` closes them; `ctrl+c` still interrupts a running step |
 
@@ -204,7 +233,7 @@ The prototype was tried on an existing hand-written testplan for an HTTP job-que
 1. **The persistent shell is the right core.** The plan ran unchanged: exported and unexported variables, `ID=$(jq …)` captures, `cd` in subshells, heredocs, `$SECONDS` polling loops and a background server. Converting it meant only adding frontmatter, about ten expect/assert blocks and one attribute.
 2. **Prose expectations drift from reality, so `u` is essential.** One step's prose showed a JSON response and a status code on one line, but the server ends its JSON with a newline. An expect block written from the prose was wrong. Expected workflow: agents write plans with prose and loose checks, a person runs them and freezes good output with `u`, and CI runs them `--strict` from then on.
 3. **Unordered output needs a better tool than a list of `contains`.** Two steps fan out work in parallel, so line order varies, and each needed 5–9 assert lines. Proposed: `expect {order=any}`, which matches lines as a multiset. (Since done: `expect {order=any}`.)
-4. **Sleeps are the plans' main flakiness and slowness.** Steps that wait on async work used `sleep 3`. Proposed: `{retry=10s}` on a block, which reruns it until its checks pass or the time runs out. This needs blocks to be idempotent, which plans should state. (Later decision: no automatic retries. Rollator stands in for a person at a terminal, who would notice a stuck command and decide what to do. Waiting is instead handled with timeouts on every command and guidance on what to do next; see the roadmap.)
+4. **Sleeps are the plans' main flakiness and slowness.** Steps that wait on async work used `sleep 3`. Proposed: `{retry=10s}` on a block, which reruns it until its checks pass or the time runs out. This needs blocks to be idempotent, which plans should state. (Later decision: no automatic retries. Waiting is an ordinary command with a timeout, plus guidance on what to do next: see "Timeouts, stopping, and what to do next".)
 5. **Killing rollator without cleanup leaves servers running.** A killed tmux session left the plan's server listening on its fixed port. The next run quietly talked to the stale server, and its first step failed with confusing output. Needed: run cleanup on SIGHUP, SIGTERM and SIGINT, and record the run's state in a file so the next start can say "a previous run didn't clean up; run its cleanup?" Plans can help themselves by using a free port, as the kv example does. (Since done: see "Stopping, and runs that never cleaned up".)
 6. **Slug IDs from long headings are unwieldy** (`8-the-owner-approves-through-the-ui-and-the-loop-commits`). Cap them at about 4 words, or use the heading's number (`8`). (Since done, as shortest unique name prefixes.)
 7. **Rollator's own shell plumbing must be invisible.** The first tmux transcript was unreadable: long `source '/var/folders/…'` lines. That led to the short self-erasing line and the helpers above.
@@ -240,7 +269,8 @@ The prototype was tried on an existing hand-written testplan for an HTTP job-que
    - Seen once and not reproduced: `bash: child setpgid (…): Operation not permitted` in the shell pane, after a block that started a background job. The e2e suite fails if it recurs.
 2. **Format features from the trial:**
    - Done: `expect {order=any}`, short step IDs (name prefixes), and `rollator run --update`.
-   - Dropped: `{retry=…}`. In its place, next: a timeout on every command (15s by default, `{timeout=…}` per block), a countdown as it nears, and plan-written guidance on what to do when a command fails or hangs.
+   - Done: a timeout on every command (15s by default, `{timeout=…}` per block), a countdown as it nears, `{signal=…}` and `{interrupt=…}`, reports of commands that won't stop, and `if-fails` guidance.
+   - Dropped: `{retry=…}`: no automatic retries.
 3. **Agent loop:**
    - A Markdown report (`--report-md`) that is short enough to paste into a coding agent's prompt.
    - A skill or format reference that teaches agents to write plans.

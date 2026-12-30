@@ -218,12 +218,12 @@ func TestExampleInTheTUI(t *testing.T) {
 		return strings.Count(x.Shell(), "export T=$(mktemp -d") == 2 && !strings.Contains(x.UI(), "running")
 	})
 	x.keys("a")
-	x.waitSelected("7. Browse the store")
+	x.waitSelected("8. Browse the store")
 	if strings.Contains(x.UI(), token) {
 		t.Errorf("token in the stepper:\n%s", x.UI())
 	}
 	x.keys("Up")
-	x.waitSelected("6. Look over the config")
+	x.waitSelected("7. Look over the config")
 	x.waitUI("[REDACTED:KV_TOKEN]")
 	if strings.Contains(x.UI(), token) {
 		t.Errorf("token in the stepper:\n%s", x.UI())

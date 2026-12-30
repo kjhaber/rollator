@@ -20,6 +20,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
 	"github.com/aymanbagabas/go-osc52/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/kjhaber/rollator/internal/plan"
 	"github.com/kjhaber/rollator/internal/runner"
@@ -862,7 +863,7 @@ func (m *model) detail(w int) string {
 		if r := m.cmdRun; r != nil && r.step == st.ID && r.block == i {
 			label := fmt.Sprintf("  ── output of one command, line %d (exit %d); the step's checks didn't run", blk.Line+r.cmd.StartLine, r.br.Exit)
 			b.WriteString(rule.Render(label) + m.timing(r.br) + "\n")
-			writeOutput(&b, r.br)
+			writeOutput(&b, r.br, w)
 		} else if m.cmdRunning && selCmd != nil && selCmd.block == i && m.liveDir != "" {
 			out, errOut := shell.Live(m.liveDir)
 			b.WriteString(rule.Render("  ── output of one command (running…)") + "\n" + m.r.Redact(out))
@@ -897,8 +898,12 @@ func (m *model) detail(w int) string {
 				b.WriteString(errSty.Render(m.r.Redact(errOut)))
 			}
 		case br != nil:
-			b.WriteString(rule.Render(fmt.Sprintf("  ── output (exit %d)", br.Exit)) + m.timing(br) + "\n")
-			writeOutput(&b, br)
+			head := fmt.Sprintf("  ── output (exit %d)", br.Exit)
+			if len(br.Stuck) > 0 {
+				head = "  ── output (still running)"
+			}
+			b.WriteString(rule.Render(head) + m.timing(br) + "\n")
+			writeOutput(&b, br, w)
 			for _, c := range br.Checks {
 				mark := okSty.Render("  ✓ ")
 				if !c.Pass {
@@ -906,11 +911,11 @@ func (m *model) detail(w int) string {
 				}
 				b.WriteString(mark + c.Check + "\n")
 				if !c.Pass && c.Message != "" {
-					b.WriteString(indent(strings.TrimRight(c.Message, "\n"), "      ") + "\n")
+					b.WriteString(indent(wrapTo(strings.TrimRight(c.Message, "\n"), w-6), "      ") + "\n")
 				}
 			}
 			if br.Guidance != "" {
-				b.WriteString(warnSty.Render("  ➜ if it fails:") + "\n" + indent(br.Guidance, "      ") + "\n")
+				b.WriteString(warnSty.Render("  ➜ if it fails:") + "\n" + indent(wrapTo(br.Guidance, w-6), "      ") + "\n")
 			}
 		}
 	}
@@ -953,7 +958,7 @@ func (m *model) status(id string) runner.Status {
 	return m.r.Results[id].Status
 }
 
-func writeOutput(b *strings.Builder, br *runner.BlockResult) {
+func writeOutput(b *strings.Builder, br *runner.BlockResult, w int) {
 	if br.Stdout != "" {
 		b.WriteString(strings.TrimRight(br.Stdout, "\n") + "\n")
 	}
@@ -961,7 +966,7 @@ func writeOutput(b *strings.Builder, br *runner.BlockResult) {
 		b.WriteString(errSty.Render(strings.TrimRight(br.Stderr, "\n")) + "\n")
 	}
 	if br.Error != "" {
-		b.WriteString(errSty.Render("  error: "+br.Error) + "\n")
+		b.WriteString(errSty.Render(indent(wrapTo("error: "+br.Error, w-2), "  ")) + "\n")
 	}
 }
 
@@ -1141,9 +1146,10 @@ func (m *model) stuckMsg() string {
 	for _, p := range ps {
 		ids = append(ids, fmt.Sprint(p.PID))
 	}
-	what := fmt.Sprintf("process %d (%s)", ps[0].PID, ps[0].Command)
+	cmd := trunc(ps[0].Command, 30)
+	what := fmt.Sprintf("process %d (%s)", ps[0].PID, cmd)
 	if len(ps) > 1 {
-		what = fmt.Sprintf("%d processes (%s, …)", len(ps), ps[0].Command)
+		what = fmt.Sprintf("%d processes (%s, …)", len(ps), cmd)
 	}
 	return fmt.Sprintf("%s still running · K: kill -9 %s · tab: shell", what, strings.Join(ids, " "))
 }
@@ -1165,4 +1171,12 @@ func (m *model) killStuck() {
 		return
 	}
 	m.msg = "sent kill -9 to " + strings.Join(ids, " ")
+}
+
+// wrapTo wraps text at word boundaries to width columns.
+func wrapTo(s string, width int) string {
+	if width < 20 {
+		width = 20
+	}
+	return ansi.Wordwrap(s, width, "")
 }
