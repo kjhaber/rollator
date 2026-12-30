@@ -17,6 +17,6 @@ See [docs/design.md](docs/design.md) for the format, architecture and what the p
 
 Status: prototype.
 
-In the stepper: `enter` runs a step and stays on it so you can read the result, while `n` (or `shift+enter`, in terminals that report it) runs it and moves on to the next step once it passes. `a` keeps going until something needs you. `→` picks single commands (`enter` runs just that one, `n` runs it and picks the next), `r`/`R` run the whole step (staying, or moving on), `c` copies, and `t` shows or hides timestamps. `p`/`f` record your verdict with notes, `u` accepts the output as the expected snapshot, `tab` jumps to the shell, and `?` lists the rest.
+In the stepper: `enter` runs a step and stays on it so you can read the result, while `n` (or `shift+enter`, in terminals that report it) runs it and moves on to the next step once it passes. `a` keeps going until something needs you. `→` picks single commands (`enter` runs just that one, `n` runs it and picks the next), `r`/`R` run the whole step (staying, or moving on), `c` copies, and `t` shows or hides timestamps. `p`/`f` record your verdict with notes, `u` accepts the output as the expected snapshot, `tab` jumps to the shell, and `?` opens a Help screen with every key, and `a` there shows About.
 
 License: MIT (see [LICENSE](LICENSE)).

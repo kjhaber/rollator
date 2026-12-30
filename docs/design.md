@@ -167,6 +167,7 @@ A block often holds several commands. `→` moves focus into the step's commands
 | `tab` | focus the shell pane (tmux) |
 | `ctrl+c` | interrupt the running block |
 | `q` | quit, offering to run cleanup first |
+| `?` | the Help screen: every key, grouped by task, with the version and home page. From it, `a` opens About (and a small animation of a man walking with his rollator). `?`, `esc` or `q` closes them; `ctrl+c` still interrupts a running step |
 
 ### Timestamps
 

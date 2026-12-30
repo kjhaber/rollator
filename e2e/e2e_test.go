@@ -244,3 +244,22 @@ func TestExampleInTheTUI(t *testing.T) {
 	x.quit(true)
 	x.noLeftovers()
 }
+
+// ? opens Help, a there opens About with its walking animation, and q
+// closes them without quitting rollator.
+func TestHelpAndAbout(t *testing.T) {
+	x := start(t, plan(t, life))
+	x.keys("?")
+	x.waitUI("about rollator")
+	x.waitUI("https://github.com/kjhaber/rollator")
+	x.keys("a")
+	x.waitUI("About")
+	first := x.UI()
+	x.waitFor("the walker to move", func() bool { return x.UI() != first })
+	x.keys("q")
+	x.waitSelected("Setup")
+	x.keys("Enter") // still running, and taking keys
+	x.waitUI("1 passed")
+	x.quit(true)
+	x.noLeftovers()
+}

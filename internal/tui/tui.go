@@ -31,6 +31,8 @@ const (
 	modeNormal mode = iota
 	modeNotes       // typing notes for a verdict
 	modeQuit        // asking whether to run cleanup
+	modeHelp        // the Help screen
+	modeAbout       // the About screen
 )
 
 type model struct {
@@ -48,6 +50,8 @@ type model struct {
 	liveBlocks []*runner.BlockResult // the running step's finished blocks
 	queue      []*plan.Step          // run-all: what's left
 	quitting   bool                  // running cleanup on the way out
+	helpTop    int                   // the Help screen's scroll offset
+	frame      int                   // the About screen's animation frame
 
 	mode       mode
 	notes      textinput.Model
@@ -117,7 +121,7 @@ func newModel(r *runner.Runner, opts runner.Options) *model {
 			go s.SetTimes(context.Background(), on)
 		}
 	}
-	m.msg = "enter: run · n: run, then next · a: run until something needs you · ?: keys"
+	m.msg = "enter: run · n: run, then next · a: run until something needs you · ?: help"
 	return m
 }
 
@@ -138,6 +142,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.w, m.h = msg.Width, msg.Height
 		m.layout()
 	case tickMsg:
+		if m.mode == modeAbout {
+			m.frame++
+		}
 		if m.running != "" {
 			m.refresh()
 		}
@@ -171,6 +178,31 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	switch m.mode {
+	case modeHelp, modeAbout:
+		switch k.String() {
+		case "?":
+			if m.mode == modeAbout {
+				m.mode = modeHelp
+			} else {
+				m.mode = modeNormal
+			}
+		case "esc", "q":
+			m.mode = modeNormal
+		case "a":
+			if m.mode == modeHelp {
+				m.mode, m.frame = modeAbout, walkerWidth // starting fully in view
+			}
+		case "up", "k":
+			m.helpTop--
+		case "down", "j":
+			m.helpTop++
+		case "ctrl+c":
+			// Still interrupts (or quits): close the screen and handle it as usual.
+			m.mode = modeNormal
+			return m.key(k)
+		}
+		m.refresh()
+		return nil
 	case modeNotes:
 		switch k.String() {
 		case "enter":
@@ -213,6 +245,8 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 			m.queue = nil
 			m.cancel()
 			m.msg = "interrupting…"
+		case "?":
+			m.mode, m.helpTop = modeHelp, 0
 		case "tab", "!":
 			m.focusShell()
 		default:
@@ -324,7 +358,7 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	case "tab", "!":
 		m.focusShell()
 	case "?":
-		m.msg = "enter/r run · n/R run, then next · a run on · → commands · c copy · t times · p/f verdict · s skip · u accept · e edit · tab shell · q quit"
+		m.mode, m.helpTop = modeHelp, 0
 	default:
 		m.scroll(k)
 	}
@@ -675,6 +709,12 @@ func (m *model) View() tea.View {
 func (m *model) render() string {
 	if m.w == 0 {
 		return ""
+	}
+	switch m.mode {
+	case modeHelp:
+		return m.renderHelp()
+	case modeAbout:
+		return m.renderAbout()
 	}
 	lw := m.listWidth()
 	var list strings.Builder

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/teatest/v2"
 
@@ -617,5 +618,127 @@ func TestCommandMoveOnStopsAtLast(t *testing.T) {
 	h.quit()
 	if len(copied) != 1 || copied[0] != "printf '%s\\n' a \\\n  b" {
 		t.Errorf("picked %q", copied)
+	}
+}
+
+// ? opens a Help screen listing the keys by task, in place of the stepper,
+// with rollator's name and home in its header. ? again closes it.
+func TestHelpScreen(t *testing.T) {
+	h := start(t, basic)
+	h.wait("?: help")
+	h.key("?")
+	h.wait("Help")
+	s, _ := h.snapshot()
+	for _, want := range []string{
+		"rollator", "https://github.com/kjhaber/rollator",
+		"Running", "run, then move on", "shift+enter",
+		"Moving", "Reviewing", "pass / fail", "timestamps",
+		"a", "about rollator",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("help screen lacks %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "1. Greets") {
+		t.Errorf("help screen still shows the step list:\n%s", s)
+	}
+	h.key("?")
+	h.wait("1. Greets")
+	if s, _ := h.snapshot(); strings.Contains(s, "about rollator") {
+		t.Errorf("help still showing after a second ?:\n%s", s)
+	}
+	h.quit()
+}
+
+// esc and q close Help without quitting; keys in Help don't reach the
+// stepper (a there opens About, not run-on).
+func TestHelpClosesWithoutQuitting(t *testing.T) {
+	for _, k := range []string{"esc", "q"} {
+		t.Run(k, func(t *testing.T) {
+			h := start(t, basic)
+			h.wait("?: help")
+			h.key("?")
+			h.wait("about rollator")
+			h.key(k)
+			h.wait("1. Greets")
+			h.key("n") // the program is still running and takes keys
+			h.wait("1 passed")
+			m := h.quit()
+			if m.mode != modeNormal {
+				t.Errorf("mode %v after closing help", m.mode)
+			}
+		})
+	}
+}
+
+// From Help, a opens About: the name, the home page and a little walking
+// animation. ? goes back to Help; esc closes both.
+func TestAboutScreen(t *testing.T) {
+	h := start(t, basic)
+	h.wait("?: help")
+	h.key("?")
+	h.wait("about rollator")
+	h.key("a")
+	h.wait("About")
+	first, _ := h.snapshot()
+	for _, want := range []string{"rollator", "https://github.com/kjhaber/rollator"} {
+		if !strings.Contains(first, want) {
+			t.Errorf("about screen lacks %q:\n%s", want, first)
+		}
+	}
+	h.waitFor("the walker to move", func(s string) bool { return strings.Contains(s, "About") && s != first })
+
+	h.key("?")
+	h.wait("about rollator")
+	h.key("a")
+	h.wait("About")
+	h.key("esc")
+	h.wait("1. Greets")
+	m := h.quit()
+	if m.r.Results["setup"].Status != runner.Pending {
+		t.Errorf("a in Help ran the plan: setup = %s", m.r.Results["setup"].Status)
+	}
+}
+
+// Help works while a step runs, and ctrl+c there still interrupts it.
+func TestHelpWhileRunning(t *testing.T) {
+	h := start(t, "# Demo\n\n## 1. Hangs\n\n```sh\nsleep 30\n```\n")
+	h.wait("?: help")
+	h.key("enter")
+	h.wait("ctrl+c: interrupt")
+	h.key("?")
+	h.wait("about rollator")
+	h.key("ctrl+c")
+	h.waitRe(regexp.MustCompile(`1 errored|1 failed`))
+	m := h.quit()
+	if m.mode != modeNormal {
+		t.Errorf("mode %v after ctrl+c in help", m.mode)
+	}
+}
+
+// Every frame of the walker fits the width it's given and keeps the same
+// height, so the About screen doesn't jump; and the frames move.
+func TestWalkerFrames(t *testing.T) {
+	for _, w := range []int{20, 40, 80, 150} {
+		seen := map[string]bool{}
+		var height int
+		for f := range 200 {
+			lines := walker(f, w)
+			if f == 0 {
+				height = len(lines)
+			}
+			if len(lines) != height {
+				t.Fatalf("width %d frame %d: %d lines, want %d", w, f, len(lines), height)
+			}
+			for _, l := range lines {
+				if n := lipgloss.Width(l); n > w {
+					t.Fatalf("width %d frame %d: line %q is %d wide", w, f, l, n)
+				}
+			}
+			seen[strings.Join(lines, "\n")] = true
+		}
+		if len(seen) < 10 {
+			t.Errorf("width %d: only %d distinct frames", w, len(seen))
+		}
 	}
 }
