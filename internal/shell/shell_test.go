@@ -26,7 +26,7 @@ func backends(t *testing.T) map[string]factory {
 	}
 	if _, err := exec.LookPath("tmux"); err == nil && os.Getenv("ROLLATOR_SKIP_TMUX") == "" {
 		m["tmux"] = func(t *testing.T, dir string) Session {
-			name := "rollator-test-" + strings.ReplaceAll(t.Name(), "/", "-")
+			name := fmt.Sprintf("rollator-test-%d-%s", os.Getpid(), strings.ReplaceAll(t.Name(), "/", "-"))
 			if out, err := exec.Command("tmux", "new-session", "-d", "-s", name, "-x", "120", "-y", "40").CombinedOutput(); err != nil {
 				t.Skipf("tmux: %v %s", err, out)
 			}
@@ -167,7 +167,7 @@ func TestTmuxPaneOpensBelow(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("no tmux")
 	}
-	name := "rollator-test-below"
+	name := fmt.Sprintf("rollator-test-%d-below", os.Getpid())
 	if out, err := exec.Command("tmux", "new-session", "-d", "-s", name, "-x", "120", "-y", "40").CombinedOutput(); err != nil {
 		t.Skipf("tmux: %v %s", err, out)
 	}
