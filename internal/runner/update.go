@@ -8,10 +8,10 @@ import (
 	"github.com/kjhaber/rollator/internal/plan"
 )
 
-// UpdateExpects rewrites, in the plan file, every expect block whose check
+// UpdateExpects rewrites, in the demo file, every expect block whose check
 // failed in this run with what its command printed: like the stepper's u,
-// for the whole plan (rollator run --update). Output is the redacted copy,
-// so a secret never lands in the plan. Passing blocks, and blocks with no
+// for the whole demo (rollator run --update). Output is the redacted copy,
+// so a secret never lands in the demo. Passing blocks, and blocks with no
 // expect block, are left alone. It returns the ids of the steps it changed.
 func (r *Runner) UpdateExpects() ([]string, error) {
 	type edit struct {

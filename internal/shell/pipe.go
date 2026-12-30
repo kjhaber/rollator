@@ -120,7 +120,7 @@ func (p *Pipe) Run(ctx context.Context, code string) (Result, error) {
 	return p.RunBlock(ctx, code, BlockOpts{})
 }
 
-// RunBlock runs one of a plan's blocks. When ctx ends it sends the block's
+// RunBlock runs one of a demo's blocks. When ctx ends it sends the block's
 // signal, and if the block hasn't ended within Grace, returns a
 // StuckError, leaving it running.
 func (p *Pipe) RunBlock(ctx context.Context, code string, o BlockOpts) (Result, error) {
@@ -212,7 +212,7 @@ func (p *Pipe) Running() []Proc {
 	if ps := descendants(p.cmd.Process.Pid); len(ps) > 0 {
 		return ps
 	}
-	return []Proc{{p.cmd.Process.Pid, "bash, the plan's shell"}}
+	return []Proc{{p.cmd.Process.Pid, "bash, the demo's shell"}}
 }
 
 func (p *Pipe) Vars(ctx context.Context, names []string) (map[string]string, error) {

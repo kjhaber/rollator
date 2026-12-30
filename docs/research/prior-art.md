@@ -1,5 +1,7 @@
 # Rollator: prior-art research
 
+Rollator now calls these Markdown documents demos; the record below keeps the wording it was written with.
+
 Researched 2026-12-27. Repo metadata (stars, license, last push, last release) is from the GitHub REST API via `gh api repos/<owner>/<repo>` and `.../releases/latest` on that date. "Pushed" is the last push to any branch, which can include bots, so commit or release dates are given where they say more.
 
 ## 1. Summary

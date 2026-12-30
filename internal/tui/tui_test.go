@@ -238,7 +238,7 @@ func TestAcceptAddsExpectToUncheckedStep(t *testing.T) {
 	h := start(t, "# Demo\n\n## 1. Prints\n\n```sh\necho fresh\n```\n")
 	h.wait("enter: run")
 	h.key("enter")
-	h.wait("no checks in the plan")
+	h.wait("no checks in the demo")
 	h.key("u")
 	h.wait("wrote expect block")
 	h.quit()

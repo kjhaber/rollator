@@ -1,4 +1,4 @@
-// Package runner runs a plan's steps in a shell session, checks their
+// Package runner runs a demo's steps in a shell session, checks their
 // output, and records what happened for reports.
 package runner
 
@@ -28,7 +28,7 @@ const (
 	Failed    Status = "failed"    // a check failed, or a person said so
 	Errored   Status = "errored"   // the block couldn't finish: timeout, dead shell, bad assert
 	Skipped   Status = "skipped"   // not run
-	Unchecked Status = "unchecked" // ran and exited 0, but the plan states no checks: a person should look
+	Unchecked Status = "unchecked" // ran and exited 0, but the demo states no checks: a person should look
 	Manual    Status = "manual"    // no commands: a person must follow it and give the verdict
 )
 
@@ -39,7 +39,7 @@ func (s Status) Done() bool { return s == Passed || s == Failed || s == Errored 
 type Options struct {
 	Strict  bool          // unchecked and manual steps fail the run
 	Include []string      // step ids to run despite excludeFromRunAll
-	Timeout time.Duration // per block, unless it sets its own; overrides the plan's
+	Timeout time.Duration // per block, unless it sets its own; overrides the demo's
 
 	// KeepRunningPastTimeout is for the stepper, where a person watches: a
 	// block that outlasts its timeout is failed but not stopped. Otherwise
@@ -47,7 +47,7 @@ type Options struct {
 	KeepRunningPastTimeout bool
 }
 
-// Runner runs one plan in one shell session.
+// Runner runs one demo in one shell session.
 type Runner struct {
 	Plan    *plan.Plan
 	Shell   shell.Session
@@ -180,11 +180,11 @@ func (r *Runner) RunSnippet(ctx context.Context, from *plan.Block, code string, 
 }
 
 // DefaultTimeout is a block's timeout when nothing sets one. There's no
-// unlimited: a plan that waits long says so.
+// unlimited: a demo that waits long says so.
 const DefaultTimeout = 15 * time.Second
 
 // BlockTimeout is the block's own {timeout=}, else --timeout, else the
-// plan's, else DefaultTimeout.
+// demo's, else DefaultTimeout.
 func (r *Runner) BlockTimeout(o Options, b *plan.Block) time.Duration {
 	if b.Timeout > 0 {
 		return b.Timeout
@@ -264,7 +264,7 @@ func (r *Runner) runCheckedBlock(ctx context.Context, b *plan.Block, o Options, 
 		br.Checks = append(br.Checks, check.Result{Check: "timeout " + timeout.String(), Message: r.Redact(msg)})
 		return br, true
 	case err != nil && cause == errInterrupt:
-		// The plan stopped it on purpose: its signal's exit status is fine.
+		// The demo stopped it on purpose: its signal's exit status is fine.
 		accept = append(accept, 128+int(sig))
 	case err != nil && o.KeepRunningPastTimeout && ran > timeout:
 		// Stopped by the person after it ran past its timeout: a failure.
@@ -314,7 +314,7 @@ func implicitExit(o check.Output, accept ...int) check.Result {
 	}
 	c := check.Result{Check: "exit 0 (implicit)", Pass: slices.Contains(accept, o.Exit)}
 	if len(accept) > 1 {
-		c.Check = fmt.Sprintf("exit 0 or %d, from the plan's interrupt (implicit)", accept[1])
+		c.Check = fmt.Sprintf("exit 0 or %d, from the demo's interrupt (implicit)", accept[1])
 	}
 	if !c.Pass {
 		c.Message = fmt.Sprintf("exit code was %d", o.Exit)
@@ -351,8 +351,8 @@ func (r *Runner) Skip(id, why string) {
 	res.Status, res.Error = Skipped, why
 }
 
-// RunAll runs the plan without stopping, as in CI. Steps marked
-// excludeFromRunAll are skipped unless included. A failed setup step
+// RunAll runs the demo without stopping, the way `rollator run` does. Steps
+// marked excludeFromRunAll are skipped unless included. A failed setup step
 // skips the rest; cleanup steps always run.
 func (r *Runner) RunAll(ctx context.Context, o Options) *Report {
 	start := time.Now()
@@ -415,7 +415,7 @@ func (r *Runner) refreshSecrets(ctx context.Context) {
 	}
 }
 
-// Redact masks the current values of the plan's redacted variables.
+// Redact masks the current values of the demo's redacted variables.
 func (r *Runner) Redact(s string) string {
 	r.smu.Lock()
 	defer r.smu.Unlock()
@@ -452,7 +452,7 @@ func (r *Runner) checkpoint(ctx context.Context) {
 	r.Checkpoint(cctx)
 }
 
-// RunCleanup runs the plan's cleanup steps that haven't run yet, each with
+// RunCleanup runs the demo's cleanup steps that haven't run yet, each with
 // its own two minutes, even when ctx is already done (an interrupted run
 // still cleans up). If the shell has died, it asks Revive for another.
 func (r *Runner) RunCleanup(ctx context.Context, o Options) []*StepResult {
@@ -498,7 +498,7 @@ func (r *Runner) included(st *plan.Step, o Options) bool {
 
 var (
 	errTimedOut  = errors.New("timed out")
-	errInterrupt = errors.New("the plan's interrupt")
+	errInterrupt = errors.New("the demo's interrupt")
 )
 
 // commandName is how a message names a block: its first line, shortened.

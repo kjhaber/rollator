@@ -1,4 +1,4 @@
-// Package plan parses rollator testplans: Markdown files whose ## headings
+// Package plan parses rollator demos: Markdown files whose ## headings
 // are steps, whose sh/bash fences are commands, and whose expect/assert
 // fences check the command before them.
 package plan
@@ -10,17 +10,17 @@ type Kind int
 
 const (
 	KindNormal  Kind = iota
-	KindSetup        // runs first; a failure stops the plan
+	KindSetup        // runs first; a failure stops the demo
 	KindCleanup      // always runs, even after a failure or quit
 )
 
-// Meta is the plan's frontmatter, under the "rollator" key.
+// Meta is the demo's frontmatter, under the "rollator" key.
 type Meta struct {
 	Timeout string   `yaml:"timeout"` // per command block, e.g. "60s"
 	Redact  []string `yaml:"redact"`  // shell variables whose values are masked in output and reports
 }
 
-// Plan is a parsed testplan.
+// Plan is a parsed demo.
 type Plan struct {
 	Path  string
 	Title string
@@ -29,7 +29,7 @@ type Plan struct {
 	Steps []*Step
 }
 
-// Step is one ## section of the plan.
+// Step is one ## section of the demo.
 type Step struct {
 	ID                string // the shortest whole-word prefix of Name no other step's name starts with ("-2" on a repeat)
 	Name              string // first block's name attribute, else a slug of the heading without its number
@@ -56,7 +56,7 @@ type Block struct {
 	Expect  *Expect
 	Asserts []string // one assertion per line, unparsed
 
-	Timeout   time.Duration // {timeout=…}; zero means the plan's
+	Timeout   time.Duration // {timeout=…}; zero means the demo's
 	Signal    string        // {signal=…}: what stops it, INT (Ctrl-C) when empty; TERM, KILL, HUP or QUIT
 	Interrupt time.Duration // {interrupt=…}: send Signal after this long, as a person would
 	IfFails   []Guidance    // what to do when it fails: if-fails fences after it

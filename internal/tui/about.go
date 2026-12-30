@@ -38,7 +38,7 @@ var helpSections = []struct {
 		{"→ l", "pick single commands in the step"},
 		{"← h  esc", "back to the step list"},
 		{"pgup pgdn  g G", "scroll the step's detail"},
-		{"tab  !", "go to the shell pane (the plan's own shell)"},
+		{"tab  !", "go to the shell pane (the demo's own shell)"},
 	}},
 	{"Reviewing", [][2]string{
 		{"p / f", "pass / fail, with optional notes"},
@@ -96,7 +96,7 @@ func (m *model) renderAbout() string {
 		bold.Render("About"),
 		"",
 		bold.Render("rollator") + "  " + dim.Render(version()),
-		"an interactive testplan runner: Markdown plans, run step by step, or all at once in CI",
+		"Markdown demos, stepped through so a person can see the system do what the demo says",
 		homePage,
 		"",
 		dim.Render("A rollator is a wheeled walker: a little help to keep going, and stay active."),

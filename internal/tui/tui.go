@@ -503,7 +503,7 @@ func (m *model) stepDone(msg stepDoneMsg) tea.Cmd {
 			m.advance()
 		}
 	case runner.Unchecked:
-		m.msg = "no checks in the plan: look at the output, then p (pass) · f (fail) · u (accept output as expect)"
+		m.msg = "no checks in the demo: look at the output, then p (pass) · f (fail) · u (accept output as expect)"
 	case runner.Failed:
 		m.msg = "failed: tab for the shell · e edit & rerun · u accept output · f record notes"
 		if !m.quitting {
@@ -583,7 +583,7 @@ func (m *model) pendingCleanup() []*plan.Step {
 }
 
 // accept writes the last run's stdout into the step's expect block(s) and
-// re-reads the plan.
+// re-reads the demo.
 func (m *model) accept(st *plan.Step) {
 	res := m.r.Results[st.ID]
 	if len(res.Blocks) == 0 {
@@ -600,7 +600,7 @@ func (m *model) accept(st *plan.Step) {
 		if i >= len(st.Blocks) || res.Blocks[i].Dir == "" {
 			continue
 		}
-		// Use the redacted copy: a secret must never be written into the plan.
+		// Use the redacted copy: a secret must never be written into the demo.
 		src = plan.AcceptExpect(src, st.Blocks[i], res.Blocks[i].Stdout)
 	}
 	if err := os.WriteFile(m.r.Plan.Path, src, 0o644); err != nil {
@@ -608,7 +608,7 @@ func (m *model) accept(st *plan.Step) {
 		return
 	}
 	if err := m.reload(); err != nil {
-		m.msg = "wrote the plan, but it no longer parses: " + err.Error()
+		m.msg = "wrote the demo, but it no longer parses: " + err.Error()
 		return
 	}
 	m.r.SetVerdict(st.ID, true, "accepted output as expect")
@@ -640,7 +640,7 @@ func (m *model) reload() error {
 const blockSep = "# ──── rollator: next block (keep this line) ────"
 
 // edit opens the step's commands in $EDITOR, then runs the edited copy.
-// The plan file is not changed.
+// The demo file is not changed.
 func (m *model) edit(st *plan.Step) tea.Cmd {
 	f, err := os.CreateTemp("", "rollator-edit-*.sh")
 	if err != nil {
@@ -651,7 +651,7 @@ func (m *model) edit(st *plan.Step) tea.Cmd {
 	for _, b := range st.Blocks {
 		parts = append(parts, strings.TrimRight(b.Code, "\n"))
 	}
-	fmt.Fprintf(f, "# Edit, save and quit to run. The plan file is not changed.\n%s\n", strings.Join(parts, "\n"+blockSep+"\n"))
+	fmt.Fprintf(f, "# Edit, save and quit to run. The demo file is not changed.\n%s\n", strings.Join(parts, "\n"+blockSep+"\n"))
 	f.Close()
 	editor := os.Getenv("VISUAL")
 	if editor == "" {
@@ -675,7 +675,7 @@ func (m *model) editDone(msg editDoneMsg) tea.Cmd {
 		m.msg = err.Error()
 		return nil
 	}
-	text := strings.TrimPrefix(string(b), "# Edit, save and quit to run. The plan file is not changed.\n")
+	text := strings.TrimPrefix(string(b), "# Edit, save and quit to run. The demo file is not changed.\n")
 	parts := strings.Split(text, blockSep+"\n")
 	if len(parts) != len(msg.st.Blocks) {
 		m.msg = fmt.Sprintf("edited copy has %d blocks, the step has %d: not run", len(parts), len(msg.st.Blocks))
@@ -698,7 +698,7 @@ func (m *model) focusShell() {
 		return
 	}
 	exec.Command("tmux", "select-pane", "-t", t.Pane).Run()
-	m.msg = "shell pane focused: the plan's variables are set there"
+	m.msg = "shell pane focused: the demo's variables are set there"
 }
 
 // ---- view ----

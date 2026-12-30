@@ -1,4 +1,4 @@
-// Package check compares a command's output with what a testplan expects:
+// Package check compares a command's output with what a demo expects:
 // expect snapshots and one-line assert statements.
 package check
 

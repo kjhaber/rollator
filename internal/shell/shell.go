@@ -1,4 +1,4 @@
-// Package shell runs a plan's command blocks in one long-lived bash, so
+// Package shell runs a demo's command blocks in one long-lived bash, so
 // variables, functions and the working directory carry from step to step,
 // just as when a person pastes the steps into a terminal.
 //
@@ -30,7 +30,7 @@ type Session interface {
 	// first, the block is interrupted and Run returns ctx's error; the
 	// session stays usable.
 	Run(ctx context.Context, code string) (Result, error)
-	// RunBlock runs one of a plan's blocks. When ctx ends it sends the
+	// RunBlock runs one of a demo's blocks. When ctx ends it sends the
 	// block's signal (Ctrl-C by default); if the block hasn't ended within
 	// Grace, it returns a StuckError and leaves the block running: the
 	// session is busy (BusyError) until it ends. Nothing is killed unasked.

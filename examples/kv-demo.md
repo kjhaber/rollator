@@ -3,9 +3,9 @@ rollator:
   timeout: 30s
   redact: [KV_TOKEN]
 ---
-# Testplan: kv, a toy key-value store
+# Demo: kv, a toy key-value store
 
-`kv` (`examples/kv.sh`) stores keys as files under `$KV_STORE`. Setup also serves the store over HTTP with Python's static file server, so the plan can check a running service too. The plan shows each kind of step rollator knows: snapshots, assertions, an expected failure, a step with no checks, a manual step, a command stopped with Ctrl-C, advice for when a command fails, a slow step left out of run-all, and a masked secret.
+`kv` (`examples/kv.sh`) stores keys as files under `$KV_STORE`. Setup also serves the store over HTTP with Python's static file server, so the demo can show a running service too. The demo shows each kind of step rollator knows: snapshots, assertions, an expected failure, a step with no checks, a manual step, a command stopped with Ctrl-C, advice for when a command fails, a slow step left out of run-all, and a masked secret.
 
 Needs: `bash`, `jq`, `curl`, `python3`. Run it from the rollator repo root: `rollator step examples/kv-demo.md`.
 
@@ -133,7 +133,7 @@ stdout contains '"GET /store/nope HTTP/1.1" 404'
 
 ## 7. Look over the config
 
-This step has no checks, so rollator marks it *unchecked*: it ran and exited 0, but a person should look at it. `kv config` prints the token, which is a bug in `kv`. Rollator masks it, because the plan lists `KV_TOKEN` under `redact`.
+This step has no checks, so rollator marks it *unchecked*: it ran and exited 0, but a person should look at it. `kv config` prints the token, which is a bug in `kv`. Rollator masks it, because the demo lists `KV_TOKEN` under `redact`.
 
 ```sh {name=config}
 kv config

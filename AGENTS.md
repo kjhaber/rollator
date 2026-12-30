@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Rollator runs Markdown testplans step by step in a TUI, or headless in CI, so a person can review what coding agents build. [docs/design.md](docs/design.md) is the source of truth for the plan format, architecture, decisions and roadmap: read the section you're changing before you change behaviour, and update it in the same commit.
+Rollator runs Markdown demos step by step in a TUI, or headless with `rollator run`, so a person can review what coding agents build and see that a demo still does what it says. [docs/design.md](docs/design.md) is the source of truth for the demo format, architecture, decisions and roadmap: read the section you're changing before you change behaviour, and update it in the same commit.
 
 ## Working on a wn item
 
@@ -20,8 +20,8 @@ Edits to the shared hot spots (`docs/design.md`'s roadmap, README's key paragrap
 
 - **Docs, examples and tests stand alone.** They name no other project, product or employer.
 - **Rollator stands in for a person.** No automatic retries. A stuck command is stopped with its block's signal and reported, with what to do next. Rollator never kills one unasked.
-- **Secrets never reach the terminal.** `redact` variables are masked everywhere and kept out of plans (`u`, `--update`), reports and shell snapshots. A new output path needs a test that the demo token can't leak through it.
-- **Tests leave nothing behind.** Long-running processes in test plans are single processes with the scratch dir in their arguments (`tail -f "$W/x"`, never a `bash -c` wrapper), so leak checks can see them. Scratch dirs come from `mktemp -d "${TMPDIR:-/tmp}/name.XXXXXX"`, because macOS's plain `mktemp -d` ignores TMPDIR. Stop only processes you started, by PID.
+- **Secrets never reach the terminal.** `redact` variables are masked everywhere and kept out of demos (`u`, `--update`), reports and shell snapshots. A new output path needs a test that the demo token can't leak through it.
+- **Tests leave nothing behind.** Long-running processes in demos are single processes with the scratch dir in their arguments (`tail -f "$W/x"`, never a `bash -c` wrapper), so leak checks can see them. Scratch dirs come from `mktemp -d "${TMPDIR:-/tmp}/name.XXXXXX"`, because macOS's plain `mktemp -d` ignores TMPDIR. Stop only processes you started, by PID.
 - **tmux in tests is private.** e2e uses its own `-L` socket per test. Shell tests make sessions on the default server, so their names include the PID. Keep new ones that way: never touch the user's own sessions.
 - **The shell pane's setup is bash inside a Go string** (`rc` in `internal/shell/tmux.go`). Test changes to it in tmux, not just the pipe shell.
 

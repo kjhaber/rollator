@@ -3,9 +3,9 @@
 // and cleaned up later.
 //
 // A run's record is a directory under the store, only the user can read:
-// run.json (which plan, where, which rollator process, which tmux pane)
-// and session.sh, a snapshot of the plan's shell variables and functions
-// for running its cleanup in a fresh shell. Variables the plan redacts are
+// run.json (which demo, where, which rollator process, which tmux pane)
+// and session.sh, a snapshot of the demo's shell variables and functions
+// for running its cleanup in a fresh shell. Variables the demo redacts are
 // left out of the snapshot. The record is removed once cleanup has run.
 package state
 
@@ -38,7 +38,7 @@ type Store struct{ Dir string }
 
 // Info is what a record says about its run.
 type Info struct {
-	Plan    string    `json:"plan"`    // absolute path
+	Plan    string    `json:"plan"`    // absolute path of the demo
 	Workdir string    `json:"workdir"` // where its commands ran
 	PID     int       `json:"pid"`     // the rollator process
 	Host    string    `json:"host"`
@@ -54,7 +54,7 @@ type Run struct {
 	Info Info
 }
 
-// Begin records a run of plan, by this process, starting now.
+// Begin records a run of the demo, by this process, starting now.
 func (s *Store) Begin(plan, workdir, scratch string) (*Run, error) {
 	host, _ := os.Hostname()
 	now := time.Now()
@@ -100,7 +100,7 @@ func (r *Run) Session() []byte {
 // Done removes the record: the run's cleanup is done (or there was none).
 func (r *Run) Done() error { return os.RemoveAll(r.Dir) }
 
-// Orphans are the recorded runs of plan, on this host, whose rollator is
+// Orphans are the recorded runs of the demo, on this host, whose rollator is
 // no longer running: oldest first.
 func (s *Store) Orphans(plan string) ([]*Run, error) {
 	entries, err := os.ReadDir(filepath.Join(s.Dir, "runs"))

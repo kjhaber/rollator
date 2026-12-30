@@ -139,7 +139,7 @@ func finish(r *runner.Runner, rec *state.Run, path string, stderr io.Writer) {
 	rec.Done()
 }
 
-// orphans deals with earlier runs of the plan that stopped before their
+// orphans deals with earlier runs of the demo that stopped before their
 // cleanup. On a terminal, step asks whether to run each one's cleanup now;
 // otherwise rollator says how.
 func orphans(store *state.Store, p *plan.Plan, abs, path, mode string, opts runner.Options, stdout, stderr io.Writer) {
@@ -148,12 +148,12 @@ func orphans(store *state.Store, p *plan.Plan, abs, path, mode string, opts runn
 		return
 	}
 	if mode != "step" || !isTerminal(os.Stdin) {
-		fmt.Fprintf(stderr, "rollator: %d earlier run(s) of this plan stopped before cleanup; `rollator cleanup %s` runs it\n", len(runs), path)
+		fmt.Fprintf(stderr, "rollator: %d earlier run(s) of this demo stopped before cleanup; `rollator cleanup %s` runs it\n", len(runs), path)
 		return
 	}
 	in := bufio.NewReader(os.Stdin)
 	for _, o := range runs {
-		fmt.Fprintf(stdout, "A previous run of this plan (started %s, rollator pid %d) stopped before its cleanup.\nRun that cleanup now? [Y/n] ",
+		fmt.Fprintf(stdout, "A previous run of this demo (started %s, rollator pid %d) stopped before its cleanup.\nRun that cleanup now? [Y/n] ",
 			o.Info.Started.Format("Jan 2 15:04:05"), o.Info.PID)
 		answer, _ := in.ReadString('\n')
 		if a := strings.ToLower(strings.TrimSpace(answer)); a != "" && a != "y" && a != "yes" {
@@ -164,7 +164,7 @@ func orphans(store *state.Store, p *plan.Plan, abs, path, mode string, opts runn
 	}
 }
 
-// cleanupCommand is `rollator cleanup PLAN`.
+// cleanupCommand is `rollator cleanup DEMO`.
 func cleanupCommand(store *state.Store, p *plan.Plan, abs, path string, opts runner.Options, stdout, stderr io.Writer) int {
 	runs, err := store.Orphans(abs)
 	if err != nil {
@@ -238,7 +238,7 @@ func removeScratch(dir string) {
 	}
 }
 
-// closeSession closes the plan's shell. A command that ignored its stop
+// closeSession closes the demo's shell. A command that ignored its stop
 // signal may outlive it: rollator doesn't kill it unasked, so it says
 // what is left and how to stop it.
 func closeSession(s shell.Session, stderr io.Writer) {

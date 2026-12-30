@@ -11,11 +11,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Languages whose fences rollator runs. All of them run in bash: the plans
+// Languages whose fences rollator runs. All of them run in bash: the demos
 // rollator targets use bash features ($SECONDS, functions, [[ ]]).
 var shellLangs = map[string]bool{"sh": true, "bash": true, "shell": true}
 
-// Parse reads a testplan. It scans lines rather than building a full
+// Parse reads a demo. It scans lines rather than building a full
 // Markdown AST: the format needs only ATX headings and fences, and keeping
 // line numbers exact lets rollator point at (and later rewrite) blocks.
 func Parse(path string, src []byte) (*Plan, error) {

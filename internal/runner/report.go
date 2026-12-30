@@ -38,7 +38,7 @@ type BlockResult struct {
 	Error      string         `json:"error,omitempty"`
 	TimedOut   bool           `json:"timed_out,omitempty"`
 	Stuck      []shell.Proc   `json:"stuck,omitempty"`    // processes it left running: they ignored the stop signal
-	Guidance   string         `json:"if_fails,omitempty"` // the plan's if-fails advice, when it failed
+	Guidance   string         `json:"if_fails,omitempty"` // the demo's if-fails advice, when it failed
 	Dir        string         `json:"-"`
 }
 
@@ -52,9 +52,10 @@ func (s *Summary) add(st Status) {
 	(*s)[st]++
 }
 
-// Report is a whole run, for people, CI and coding agents.
+// Report is a whole run: what the demo showed, for a person and for
+// anything that reads the file.
 type Report struct {
-	Plan       string        `json:"plan"`
+	Plan       string        `json:"plan"` // path of the demo
 	Title      string        `json:"title"`
 	Started    time.Time     `json:"started"`
 	DurationMS int64         `json:"duration_ms"`

@@ -17,7 +17,7 @@ import (
 
 // Tmux is a session whose bash lives in a tmux pane. Rollator types each
 // block's run line into it; the person can type into the same shell, with
-// all the plan's variables, between steps.
+// all the demo's variables, between steps.
 type Tmux struct {
 	blocks
 	Pane string // tmux pane id, e.g. %12

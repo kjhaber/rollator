@@ -31,7 +31,7 @@ brews:
       name: homebrew-tap
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     homepage: https://github.com/kjhaber/rollator
-    description: "Run Markdown testplans step by step, or all at once in CI"
+    description: "Run Markdown demos step by step, and check they still do what they say"
     license: MIT
     install: |
       bin.install "rollator"

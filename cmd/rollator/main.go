@@ -1,4 +1,4 @@
-// Command rollator runs Markdown testplans, step by step or all at once.
+// Command rollator runs Markdown demos, step by step or all at once.
 package main
 
 import (
@@ -26,15 +26,15 @@ var version = "dev"
 
 func init() { tui.SetReleaseVersion(version) }
 
-const usage = `rollator: run Markdown testplans.
+const usage = `rollator: run Markdown demos.
 
 Usage:
-  rollator step [flags] PLAN.md   step through a plan interactively (TUI)
-  rollator run  [flags] PLAN.md   run every step without stopping (CI)
-  rollator list PLAN.md           show the steps rollator found
-  rollator cleanup PLAN.md        run the cleanup of earlier runs that stopped before it
+  rollator step [flags] DEMO.md   step through a demo interactively (TUI)
+  rollator run  [flags] DEMO.md   run every step without stopping (check the demo still does what it says)
+  rollator list DEMO.md           show the steps rollator found
+  rollator cleanup DEMO.md        run the cleanup of earlier runs that stopped before it
   rollator --version              print the version
-  rollator PLAN.md                step on a terminal; run when CI is set or output isn't a terminal
+  rollator DEMO.md                step on a terminal; run when CI is set or output isn't a terminal
 
 Flags:
 `
@@ -70,7 +70,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var (
 		dir      = fs.String("C", "", "run commands from `dir` (default: the current directory)")
 		strict   = fs.Bool("strict", false, "fail the run if any step is unchecked or manual")
-		timeout  = fs.Duration("timeout", 0, "timeout for blocks that don't set {timeout=} (default: the plan's, else 15s)")
+		timeout  = fs.Duration("timeout", 0, "timeout for blocks that don't set {timeout=} (default: the demo's, else 15s)")
 		jsonOut  = fs.String("report-json", "", "write a JSON report to `file`")
 		junitOut = fs.String("report-junit", "", "write a JUnit XML report to `file`")
 		noTmux   = fs.Bool("no-tmux", false, "step: run the shell hidden, even inside tmux")
@@ -134,7 +134,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	defer os.RemoveAll(scratch)
 
-	// While a plan with cleanup runs, a record of it lets a later rollator
+	// While a demo with cleanup runs, a record of it lets a later rollator
 	// clean up if this one is killed before it can.
 	var rec *state.Run
 	if hasCleanup(p) {

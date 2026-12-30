@@ -1,8 +1,8 @@
 # rollator
 
-A tool to assist human review of what coding agents build. Rollator runs Markdown testplans one step at a time in a TUI, or all at once in CI.
+A tool to assist human review of what coding agents build. Rollator runs Markdown demos one step at a time in a TUI, so a person can watch a system do what the demo says. `rollator run` checks the same demo headless, when nobody is stepping through it.
 
-A plan is ordinary Markdown. Each `##` heading is a step, its `sh` fences are the commands, and optional `expect` / `assert` fences check them. All steps share one bash session, so variables set in Setup are there in step 9.
+A demo is ordinary Markdown. Each `##` heading is a step, its `sh` fences are the commands, and optional `expect` / `assert` fences check them. All steps share one bash session, so variables set in Setup are there in step 9.
 
 ## Install
 
@@ -15,14 +15,14 @@ Or build from source (Go 1.26 or later): `make build` writes `bin/rollator`. A r
 ```sh
 make all                                    # vet, test (end-to-end tests need tmux), build bin/rollator
 bin/rollator list examples/kv-demo.md       # show the steps it found
-bin/rollator step PLAN.md                   # interactive; inside tmux, the shell gets a pane below
-bin/rollator run --report-json r.json PLAN.md   # headless; exit 1 on failure
-bin/rollator run --update PLAN.md            # rewrite the expect blocks that failed with the actual output
-bin/rollator cleanup PLAN.md                # run the cleanup of an earlier run that was killed first
+bin/rollator step DEMO.md                   # interactive; inside tmux, the shell gets a pane below
+bin/rollator run --report-json r.json DEMO.md   # headless; exit 1 when a check fails
+bin/rollator run --update DEMO.md            # rewrite the expect blocks that failed with the actual output
+bin/rollator cleanup DEMO.md                # run the cleanup of an earlier run that was killed first
 bin/rollator --version                      # print the version
 ```
 
-`examples/kv-demo.md` tests a toy key-value CLI (`examples/kv.sh`) and a small HTTP server, and shows every kind of step the format has. Run it from the repo root: `bin/rollator step examples/kv-demo.md` (it needs `jq`, `curl` and `python3`). `make all` also runs it headless as a test.
+`examples/kv-demo.md` walks through a toy key-value CLI (`examples/kv.sh`) and a small HTTP server, and shows every kind of step the format has. Run it from the repo root: `bin/rollator step examples/kv-demo.md` (it needs `jq`, `curl` and `python3`). `make all` also runs it headless, as one of the project's tests.
 
 See [docs/design.md](docs/design.md) for the format, architecture and what the prototype taught us, and [docs/research/prior-art.md](docs/research/prior-art.md) for the tools considered.
 
@@ -30,8 +30,8 @@ Status: prototype.
 
 In the stepper: `enter` runs a step and stays on it so you can read the result, while `n` (or `shift+enter`, in terminals that report it) runs it and moves on to the next step once it passes. `a` keeps going until something needs you. `→` picks single commands (`enter` runs just that one, `n` runs it and picks the next), `r`/`R` run the whole step (staying, or moving on), `c` copies, and `t` shows or hides timestamps. `p`/`f` record your verdict with notes, `u` accepts the output as the expected snapshot, `tab` jumps to the shell, `K` kills a command that Ctrl-C didn't stop, and `?` opens a Help screen with every key, and `a` there shows About.
 
-Every command has a timeout: 15s unless the block (`{timeout=2m}`), `--timeout` or the plan says otherwise. `rollator run` stops a command at its timeout with Ctrl-C (or the block's `{signal=…}`). If that doesn't stop it, rollator says which process is left and how to kill it, and doesn't kill it itself. The stepper counts down to the timeout and leaves stopping to you. `{interrupt=1s}` presses Ctrl-C for the plan, for commands like `tail -f`. An `if-fails` fence after a command says what to do when it fails, and `if-fails timeout` when it times out. There are no automatic retries: to wait for something, use a command that waits, and its timeout bounds it.
+Every command has a timeout: 15s unless the block (`{timeout=2m}`), `--timeout` or the demo says otherwise. `rollator run` stops a command at its timeout with Ctrl-C (or the block's `{signal=…}`). If that doesn't stop it, rollator says which process is left and how to kill it, and doesn't kill it itself. The stepper counts down to the timeout and leaves stopping to you. `{interrupt=1s}` presses Ctrl-C for the demo, for commands like `tail -f`. An `if-fails` fence after a command says what to do when it fails, and `if-fails timeout` when it times out. There are no automatic retries: to wait for something, use a command that waits, and its timeout bounds it.
 
-Stopping a run never skips its cleanup. Ctrl-C, `kill` and closing the terminal all interrupt the running block and then run the plan's Cleanup (a second signal exits at once). If rollator is killed outright, the next `rollator step` offers to run the old run's cleanup, `rollator run` says so, and `rollator cleanup PLAN.md` runs it.
+Stopping a run never skips its cleanup. Ctrl-C, `kill` and closing the terminal all interrupt the running block and then run the demo's Cleanup (a second signal exits at once). If rollator is killed outright, the next `rollator step` offers to run the old run's cleanup, `rollator run` says so, and `rollator cleanup DEMO.md` runs it.
 
 License: MIT (see [LICENSE](LICENSE)).

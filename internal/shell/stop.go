@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// BlockOpts says how to run one of a plan's command blocks.
+// BlockOpts says how to run one of a demo's command blocks.
 type BlockOpts struct {
 	// Started gets the block's dir as soon as its files exist; then it's
 	// closed. Optional.

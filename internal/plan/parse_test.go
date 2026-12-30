@@ -11,7 +11,7 @@ const sample = "---\n" +
 	"  timeout: 30s\n" +
 	"  redact: [TOK]\n" +
 	"---\n" +
-	"# Testplan: demo\n" +
+	"# Demo: sample\n" +
 	"\n" +
 	"Intro text.\n" +
 	"\n" +
@@ -65,7 +65,7 @@ func TestParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Title != "Testplan: demo" {
+	if p.Title != "Demo: sample" {
 		t.Errorf("title = %q", p.Title)
 	}
 	if !strings.Contains(p.Intro, "Intro text.") {
