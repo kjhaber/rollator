@@ -29,8 +29,8 @@ type Plan struct {
 
 // Step is one ## section of the plan.
 type Step struct {
-	ID                string // first block's name attribute; else the heading's number; else a slug of its first 4 words
-	LongID            string // a slug of the whole title (the old id: --include accepts it too)
+	ID                string // the shortest whole-word prefix of Name no other step's name starts with ("-2" on a repeat)
+	Name              string // first block's name attribute, else a slug of the heading without its number
 	Title             string
 	Kind              Kind
 	Description       string // the section's Markdown, minus its command/expect/assert fences

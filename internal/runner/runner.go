@@ -304,7 +304,7 @@ func (r *Runner) RunAll(ctx context.Context, o Options) *Report {
 			r.Skip(st.ID, "setup failed")
 		case ctx.Err() != nil:
 			r.Skip(st.ID, "run interrupted")
-		case st.ExcludeFromRunAll && !slices.Contains(o.Include, st.ID) && !slices.Contains(o.Include, st.LongID):
+		case st.ExcludeFromRunAll && !r.included(st, o):
 			r.Skip(st.ID, "excludeFromRunAll")
 		default:
 			res := r.RunStep(ctx, st, o, Hooks{})
@@ -414,4 +414,14 @@ func (r *Runner) RunCleanup(ctx context.Context, o Options) []*StepResult {
 		out = append(out, res)
 	}
 	return out
+}
+
+// included reports whether o.Include names the step (see plan.Find).
+func (r *Runner) included(st *plan.Step, o Options) bool {
+	for _, ref := range o.Include {
+		if r.Plan.Find(ref) == st {
+			return true
+		}
+	}
+	return false
 }

@@ -109,7 +109,7 @@ func TestParse(t *testing.T) {
 	}
 
 	ui := p.Steps[2]
-	if ui.ID != "2" || len(ui.Blocks) != 0 || ui.Automated() {
+	if ui.ID != "look" || len(ui.Blocks) != 0 || ui.Automated() {
 		t.Errorf("ui = %+v", ui)
 	}
 
@@ -165,14 +165,19 @@ func TestParseAttrs(t *testing.T) {
 	}
 }
 
-// Step IDs stay short: a block's name attribute wins; a numbered heading
-// is its number; anything else is a slug of its first four words.
-func TestShortStepIDs(t *testing.T) {
+// A step's name is a slug of its heading without the heading's number (or
+// its first block's name attribute). Its id is the shortest prefix of the
+// name, in whole words, that no other step's name starts with; a repeated
+// name gets "-2". Numbers never count, so inserting a step renames nothing.
+func TestStepIDs(t *testing.T) {
 	src := "# T\n\n" +
 		"## 8. The owner approves through the UI and the loop commits\n\n```sh\ntrue\n```\n\n" +
-		"## 12) Twelve\n\n```sh\ntrue\n```\n\n" +
+		"## 12) The owner rejects it\n\n```sh\ntrue\n```\n\n" +
 		"## 3. Named\n\n```sh {name=custom}\ntrue\n```\n\n" +
 		"## Check the logs for errors after the restart\n\nBy eye.\n\n" +
+		"## Check the config\n\nBy eye.\n\n" +
+		"## Compact\n\nBy eye.\n\n" +
+		"## Check the logs for errors after the restart\n\nAgain.\n\n" +
 		"## Setup\n\n```sh\ntrue\n```\n"
 	p, err := Parse("t.md", []byte(src))
 	if err != nil {
@@ -182,11 +187,34 @@ func TestShortStepIDs(t *testing.T) {
 	for _, s := range p.Steps {
 		got = append(got, s.ID)
 	}
-	want := []string{"8", "12", "custom", "check-the-logs-for", "setup"}
+	want := []string{"the-owner-approves", "the-owner-rejects", "custom", "check-the-logs", "check-the-config", "compact", "check-the-logs-2", "setup"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Errorf("ids %v, want %v", got, want)
+		t.Errorf("ids\n %v\nwant\n %v", got, want)
 	}
-	if s := p.Steps[0]; s.LongID != "8-the-owner-approves-through-the-ui-and-the-loop-commits" {
-		t.Errorf("long id %q", s.LongID)
+	if n := p.Steps[0].Name; n != "the-owner-approves-through-the-ui-and-the-loop-commits" {
+		t.Errorf("name %q", n)
+	}
+
+	// References: an id, then a whole name, then any prefix of a name; the
+	// first step that matches wins.
+	for ref, want := range map[string]string{
+		"the-owner-approves": "the-owner-approves",
+		"the-owner-a":        "the-owner-approves",
+		"the":                "the-owner-approves",
+		"the-owner-r":        "the-owner-rejects",
+		"check-the-logs-for-errors-after-the-restart": "check-the-logs",
+		"check-the-logs-2":                            "check-the-logs-2",
+		"check":                                       "check-the-logs",
+		"comp":                                        "compact",
+		"custom":                                      "custom",
+	} {
+		if s := p.Find(ref); s == nil || s.ID != want {
+			t.Errorf("Find(%q) = %v, want %s", ref, s, want)
+		}
+	}
+	for _, ref := range []string{"nope", "8", ""} {
+		if s := p.Find(ref); s != nil {
+			t.Errorf("Find(%q) = %s, want none", ref, s.ID)
+		}
 	}
 }

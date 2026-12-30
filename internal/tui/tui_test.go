@@ -163,10 +163,10 @@ func TestRunStepsOneAtATime(t *testing.T) {
 	h.key("n")
 	h.wait("2 passed")
 	m := h.quit()
-	if s := h.status(m, "1"); s != runner.Passed {
+	if s := h.status(m, "greets"); s != runner.Passed {
 		t.Fatalf("step 1 = %s", s)
 	}
-	if m.cur().ID != "2" {
+	if m.cur().ID != "look" {
 		t.Errorf("selected %s, want the next step needing attention", m.cur().ID)
 	}
 }
@@ -182,7 +182,7 @@ func TestRunOnStopsAtManualStepThenVerdict(t *testing.T) {
 	h.key("enter")
 	h.wait("verdict recorded")
 	m := h.quit()
-	res := m.r.Results["2"]
+	res := m.r.Results["look"]
 	if res.Status != runner.Passed || res.Verdict != "pass" || res.Notes != "looks right" {
 		t.Fatalf("manual step = %+v", res)
 	}
@@ -197,7 +197,7 @@ func TestFailVerdictWithNotes(t *testing.T) {
 	h.key("enter")
 	h.wait("verdict recorded")
 	m := h.quit()
-	if res := m.r.Results["2"]; res.Status != runner.Failed || res.Notes != "banner is missing" {
+	if res := m.r.Results["look"]; res.Status != runner.Failed || res.Notes != "banner is missing" {
 		t.Fatalf("got %+v", res)
 	}
 }
@@ -210,7 +210,7 @@ func TestNotesCanBeCancelled(t *testing.T) {
 	h.key("esc")
 	h.wait("cancelled")
 	m := h.quit()
-	if s := h.status(m, "2"); s != runner.Pending {
+	if s := h.status(m, "look"); s != runner.Pending {
 		t.Fatalf("status = %s, want pending", s)
 	}
 }
@@ -225,7 +225,7 @@ func TestFailureShowsDiffAndAcceptRewritesPlan(t *testing.T) {
 	h.key("u")
 	h.wait("wrote expect block")
 	m := h.quit()
-	if res := m.r.Results["1"]; res.Status != runner.Passed || res.Notes != "accepted output as expect" {
+	if res := m.r.Results["says"]; res.Status != runner.Passed || res.Notes != "accepted output as expect" {
 		t.Fatalf("after accept: %+v", res)
 	}
 	b, _ := os.ReadFile(h.path)
@@ -267,7 +267,7 @@ func TestLiveOutputWhileRunning(t *testing.T) {
 	h.wait("first")
 	h.wait("output (exit 0)")
 	m := h.quit()
-	if out := m.r.Results["1"].Blocks[0].Stdout; out != "first\nsecond\n" {
+	if out := m.r.Results["slow"].Blocks[0].Stdout; out != "first\nsecond\n" {
 		t.Fatalf("stdout = %q", out)
 	}
 }
@@ -288,7 +288,7 @@ func TestInterrupt(t *testing.T) {
 	h.key("down", "enter")
 	h.wait("1 unchecked")
 	m := h.quit()
-	if s := h.status(m, "1"); s != runner.Errored {
+	if s := h.status(m, "hangs"); s != runner.Errored {
 		t.Fatalf("status = %s", s)
 	}
 }
@@ -348,7 +348,7 @@ func TestEditRunsEditedCopyOnly(t *testing.T) {
 	h.key("e")
 	h.wait("output (exit 0)")
 	m := h.quit()
-	if out := m.r.Results["1"].Blocks[0].Stdout; out != "two\n" {
+	if out := m.r.Results["prints"].Blocks[0].Stdout; out != "two\n" {
 		t.Fatalf("ran %q, want the edited command's output", out)
 	}
 	if b, _ := os.ReadFile(h.path); string(b) != src {
@@ -415,7 +415,7 @@ func TestRunOneCommandAtATime(t *testing.T) {
 	h.key("down", "enter") // echo "x=$X": the shell kept X
 	h.wait("x=changed")
 	m := h.quit()
-	if s := h.status(m, "1"); s != runner.Pending {
+	if s := h.status(m, "several"); s != runner.Pending {
 		t.Fatalf("running single commands changed the step's status to %s", s)
 	}
 }
@@ -426,7 +426,7 @@ func TestRunWholeStepFromCommandFocus(t *testing.T) {
 	h.key("l", "down", "r")
 	h.wait("1 passed")
 	m := h.quit()
-	if res := m.r.Results["1"]; res.Status != runner.Passed || len(res.Blocks) != 2 {
+	if res := m.r.Results["several"]; res.Status != runner.Passed || len(res.Blocks) != 2 {
 		t.Fatalf("got %+v", res)
 	}
 }
@@ -540,10 +540,10 @@ func TestRunKeysStayOrMoveOn(t *testing.T) {
 	}{
 		{[]string{"enter"}, "setup"},
 		{[]string{"r"}, "setup"},
-		{[]string{"n"}, "1"},
-		{[]string{"shift+enter"}, "1"},
-		{[]string{"R"}, "1"},
-		{[]string{"l", "R"}, "1"}, // R runs the whole step from the command view too
+		{[]string{"n"}, "greets"},
+		{[]string{"shift+enter"}, "greets"},
+		{[]string{"R"}, "greets"},
+		{[]string{"l", "R"}, "greets"}, // R runs the whole step from the command view too
 	} {
 		t.Run(strings.Join(c.keys, ","), func(t *testing.T) {
 			h := start(t, basic)
@@ -569,7 +569,7 @@ func TestMoveOnKeysStayAfterFailure(t *testing.T) {
 			h.key(k)
 			h.wait("1 failed")
 			m := h.quit()
-			if got := m.cur().ID; got != "1" {
+			if got := m.cur().ID; got != "fails" {
 				t.Errorf("selected %s after a failure, want to stay", got)
 			}
 		})
@@ -778,7 +778,7 @@ func TestSignalInterruptsARunningStep(t *testing.T) {
 	if fm.running != "" {
 		t.Errorf("quit with %q still running", fm.running)
 	}
-	if s := fm.r.Results["1"].Status; s != runner.Errored {
+	if s := fm.r.Results["hangs"].Status; s != runner.Errored {
 		t.Errorf("step = %s, want errored (interrupted)", s)
 	}
 }

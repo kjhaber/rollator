@@ -279,7 +279,7 @@ func TestRunCleansUpWhenStopped(t *testing.T) {
 		t.Run(how, func(t *testing.T) {
 			x := newTerm(t)
 			p := plan(t, life)
-			x.launch("run", "--include", "3-slow", p)
+			x.launch("run", "--include", "slow", p)
 			x.waitShellless("3. Slow")
 			pid := x.pid()
 			switch how {

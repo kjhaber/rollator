@@ -97,6 +97,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		list(p, stdout)
 		return 0
 	}
+	for _, ref := range includes {
+		if p.Find(ref) == nil {
+			fmt.Fprintf(stderr, "rollator: no step matches --include %q (rollator list %s shows the ids)\n", ref, path)
+			return 2
+		}
+	}
 	opts := runner.Options{Strict: *strict, Include: includes, Timeout: *timeout}
 	abs, _ := filepath.Abs(path)
 	store := &state.Store{Dir: state.DefaultDir()}

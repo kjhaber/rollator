@@ -98,7 +98,7 @@ func Parse(path string, src []byte) (*Plan, error) {
 				lastBlock = &Block{Lang: lang, Attrs: attrs, Code: code, Line: lineNo, EndLine: j + 1}
 				cur.Blocks = append(cur.Blocks, lastBlock)
 				if len(cur.Blocks) == 1 && attrs["name"] != "" {
-					cur.ID = attrs["name"]
+					cur.Name = attrs["name"]
 				}
 				if attrs["excludeFromRunAll"] == "true" {
 					cur.ExcludeFromRunAll = true
@@ -132,7 +132,7 @@ func Parse(path string, src []byte) (*Plan, error) {
 			}
 			if level == 2 {
 				flush()
-				cur = &Step{Title: title, Line: lineNo, ID: shortID(title), LongID: slug(title)}
+				cur = &Step{Title: title, Line: lineNo, Name: slug(numbered.ReplaceAllString(title, ""))}
 				switch strings.ToLower(title) {
 				case "setup":
 					cur.Kind = KindSetup
@@ -147,13 +147,7 @@ func Parse(path string, src []byte) (*Plan, error) {
 	flush()
 	p.Intro = strings.TrimSpace(intro.String())
 
-	seen := map[string]bool{}
-	for _, s := range p.Steps {
-		if seen[s.ID] {
-			return nil, fmt.Errorf("%s:%d: duplicate step id %q", path, s.Line, s.ID)
-		}
-		seen[s.ID] = true
-	}
+	assignIDs(p.Steps)
 	return p, nil
 }
 
@@ -240,18 +234,66 @@ func unquote(s string) (string, error) {
 	return v, err
 }
 
-var numbered = regexp.MustCompile(`^(\d+)[.)]\s`)
+var numbered = regexp.MustCompile(`^\d+[.)]\s+`)
 
-// shortID is a step's id from its heading: the number of a numbered
-// heading ("8. The owner approves..." is "8"), else a slug of its first
-// four words.
-func shortID(title string) string {
-	if m := numbered.FindStringSubmatch(title); m != nil {
-		return m[1]
+// assignIDs gives each step the shortest whole-word prefix of its name
+// that no other step's name starts with. Heading numbers play no part, so
+// adding a step renames only steps whose names it shares a prefix with. A
+// repeated name (a copy-paste, say) gets "-2", "-3": the first keeps it.
+func assignIDs(steps []*Step) {
+	taken := map[string]int{}
+	for _, s := range steps {
+		if s.Name == "" {
+			s.Name = "step"
+		}
+		words := strings.Split(s.Name, "-")
+		s.ID = s.Name
+		for n := 1; n <= len(words); n++ {
+			p := strings.Join(words[:n], "-")
+			clash := false
+			for _, o := range steps {
+				if o != s && o.Name != s.Name && strings.HasPrefix(o.Name, p) {
+					clash = true
+					break
+				}
+			}
+			if !clash {
+				s.ID = p
+				break
+			}
+		}
+		if k := taken[s.Name]; k > 0 {
+			s.ID = fmt.Sprintf("%s-%d", s.ID, k+1)
+		}
+		taken[s.Name]++
 	}
-	s := strings.Split(slug(title), "-")
-	if len(s) > 4 {
-		s = s[:4]
+	// A "-2" can collide with a real name; keep ids unique regardless.
+	seen := map[string]bool{}
+	for _, s := range steps {
+		for base, k := s.ID, 2; seen[s.ID]; k++ {
+			s.ID = fmt.Sprintf("%s-%d", base, k)
+		}
+		seen[s.ID] = true
 	}
-	return strings.Join(s, "-")
+}
+
+// Find resolves a reference to a step, as --include gives one: a step's
+// id, else its whole name, else the start of its name. The first step
+// that matches wins.
+func (p *Plan) Find(ref string) *Step {
+	if ref == "" {
+		return nil
+	}
+	for _, match := range []func(*Step) bool{
+		func(s *Step) bool { return s.ID == ref },
+		func(s *Step) bool { return s.Name == ref },
+		func(s *Step) bool { return strings.HasPrefix(s.Name, ref) },
+	} {
+		for _, s := range p.Steps {
+			if match(s) {
+				return s
+			}
+		}
+	}
+	return nil
 }

@@ -163,3 +163,14 @@ func TestRunUpdate(t *testing.T) {
 		t.Fatalf("second run exit %d\n%s", code, out.String())
 	}
 }
+
+// An --include that names no step is an error, not a silent no-op.
+func TestIncludeUnknownStep(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"run", "--include", "nope", "../../examples/kv-demo.md"}, &out, &errOut); code != 2 {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(errOut.String(), `no step matches --include "nope"`) {
+		t.Errorf("stderr: %s", errOut.String())
+	}
+}
