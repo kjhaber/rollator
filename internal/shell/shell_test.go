@@ -318,3 +318,36 @@ func TestTmuxReportsShellTiming(t *testing.T) {
 		t.Errorf("duration = %v, want just over 200ms", r.Duration)
 	}
 }
+
+// The shell pane gets rollator's environment, as the pipe backend does,
+// not the tmux server's: variables exported before launching rollator are
+// there. The values never go on a command line, where ps would show them.
+func TestTmuxPaneGetsRollatorsEnvironment(t *testing.T) {
+	t.Setenv("ROLLATOR_TEST_VAR", "it's \"here\"\n$(not run) too")
+	t.Setenv("ROLLATOR_TEST_EMPTY", "")
+	s := tmuxSession(t)
+	r := run(t, s, `printf '%s|' "$ROLLATOR_TEST_VAR" "${ROLLATOR_TEST_EMPTY-unset}" "$TMUX_PANE"`)
+	want := "it's \"here\"\n$(not run) too||" + s.Pane + "|"
+	if r.Stdout() != want {
+		t.Errorf("pane saw %q, want %q", r.Stdout(), want)
+	}
+	if left, _ := filepath.Glob(filepath.Join(s.scratch, "*env*")); len(left) > 0 {
+		t.Errorf("environment file left in scratch: %v", left)
+	}
+}
+
+// A block that leaves a background job running doesn't make bash complain
+// in the pane when the next block runs.
+func TestTmuxBackgroundJobThenNextBlock(t *testing.T) {
+	s := tmuxSession(t)
+	run(t, s, "[ -n \"${BG-}\" ] && { kill \"$BG\" 2>/dev/null; wait \"$BG\" 2>/dev/null; }\nexport W=$(mktemp -d)\nbash -c 'sleep 2; :' \"$W/bg\" >/dev/null 2>&1 &\nBG=$!")
+	for i := range 3 {
+		if r := run(t, s, "echo one"); r.Stdout() != "one\n" {
+			t.Fatalf("run %d: stdout %q", i, r.Stdout())
+		}
+	}
+	if sc := screen(t, s); strings.Contains(sc, "bash:") {
+		t.Errorf("bash complained in the pane:\n%s", sc)
+	}
+	run(t, s, `kill "$BG"`)
+}

@@ -11,10 +11,12 @@ Needs: `bash`, `jq`, `curl`, `python3`. Run it from the rollator repo root: `rol
 
 ## Setup
 
-A scratch directory, `kv` on the PATH, a token kept in a file, and an HTTP server on a free port.
+A scratch directory, `kv` on the PATH, a token kept in a file, and an HTTP server on a free port. Running Setup again first tidies up after the last run.
 
 ```sh
-export T=$(mktemp -d)
+[ -n "${HTTP_PID-}" ] && { kill "$HTTP_PID" 2>/dev/null; wait "$HTTP_PID" 2>/dev/null; }
+[ -n "${T-}" ] && rm -rf "$T"
+export T=$(mktemp -d "${TMPDIR:-/tmp}/kv-demo.XXXXXX")
 mkdir -p "$T/bin" "$T/www"
 cp examples/kv.sh "$T/bin/kv" && chmod +x "$T/bin/kv"
 export PATH="$T/bin:$PATH" KV_STORE="$T/www/store"

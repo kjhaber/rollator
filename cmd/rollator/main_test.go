@@ -2,12 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/kjhaber/rollator/internal/plan"
+	"github.com/kjhaber/rollator/internal/runner"
+	"github.com/kjhaber/rollator/internal/shell"
 )
 
 // The example plan must stay green: it is the format's showcase.
@@ -63,5 +69,64 @@ func TestListAndBadPlan(t *testing.T) {
 	errOut.Reset()
 	if code := run([]string{"run", bad}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "bad.md:5") {
 		t.Fatalf("bad plan: exit %d, stderr %q", code, errOut.String())
+	}
+}
+
+// Running the example's Setup twice, as a reviewer easily does in the TUI,
+// must not leave the first run's scratch directory or server behind.
+func TestExampleSetupRerunLeavesNothing(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("needs python3")
+	}
+	src, err := os.ReadFile("../../examples/kv-demo.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := plan.Parse("kv-demo.md", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := shell.NewPipe("../..", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	r := runner.New(p, sess)
+	o := runner.Options{Timeout: 20 * time.Second}
+	ctx := context.Background()
+	var setup, cleanup *plan.Step
+	for _, s := range p.Steps {
+		switch s.Kind {
+		case plan.KindSetup:
+			setup = s
+		case plan.KindCleanup:
+			cleanup = s
+		}
+	}
+	var dirs, pids []string
+	for range 2 {
+		if res := r.RunStep(ctx, setup, o, runner.Hooks{}); res.Status != runner.Passed {
+			t.Fatalf("setup = %s: %s", res.Status, res.Error)
+		}
+		v, err := sess.Vars(ctx, []string{"T", "HTTP_PID"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dirs, pids = append(dirs, v["T"]), append(pids, v["HTTP_PID"])
+	}
+	if res := r.RunStep(ctx, cleanup, o, runner.Hooks{}); res.Status != runner.Passed && res.Status != runner.Unchecked {
+		t.Fatalf("cleanup = %s: %s", res.Status, res.Error)
+	}
+	for i := range dirs {
+		if _, err := os.Stat(dirs[i]); err == nil {
+			t.Errorf("setup run %d left %s behind", i+1, dirs[i])
+		}
+		if exec.Command("kill", "-0", pids[i]).Run() == nil {
+			t.Errorf("setup run %d left server %s running", i+1, pids[i])
+			exec.Command("kill", pids[i]).Run()
+		}
+	}
+	for _, d := range dirs {
+		os.RemoveAll(d)
 	}
 }

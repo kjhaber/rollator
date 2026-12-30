@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,7 +40,13 @@ type Tmux struct {
 // duration, plus the exit status when it failed. PS0 notes the start time
 // (bash 5+, for EPOCHREALTIME; older bash shows no timing). Quiet reads
 // leave the timing alone. __RT=0 hides it.
-const rc = `PS1='\[\e[2m\]rollator \w${__R_INFO}\[\e[0m\]\n\$ '
+// The rc first takes on rollator's environment (see writeEnv) and deletes the
+// file at once.
+const rc = `if [ -f "$__RB/rollator.env" ]; then
+  while IFS= read -r -d '' __kv; do export "$__kv" 2>/dev/null; done <"$__RB/rollator.env"
+  rm -f "$__RB/rollator.env"; unset __kv
+fi
+PS1='\[\e[2m\]rollator \w${__R_INFO}\[\e[0m\]\n\$ '
 HISTCONTROL=ignorespace
 __RT=1 __R_NIL= __R_START= __R_LAST= __R_INFO=
 [ -n "${EPOCHREALTIME-}" ] && PS0='${__R_NIL:0:$((__R_START=${EPOCHREALTIME/[.,]/}, 0))}'
@@ -63,6 +70,7 @@ __rollator_prompt() {
   [ "$__RT" = 1 ] && [ -n "$__R_LAST" ] && __R_INFO="   $__R_LAST"
 }
 PROMPT_COMMAND=__rollator_prompt
+: >"$__RB/ready"
 __rp() {
   __RD="$__RB/block-$(printf '%03d' "$1")"; __RQ=$3
   printf '\e[%sA\r\e[J' "$2"
@@ -82,6 +90,9 @@ func NewTmux(workdir, scratch, target string) (*Tmux, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := writeEnv(filepath.Join(scratch, "rollator.env")); err != nil {
+		return nil, err
+	}
 	rcPath := filepath.Join(scratch, "rollator.bashrc")
 	if err := os.WriteFile(rcPath, []byte("__RB="+q(scratch)+"\n"+rc), 0o600); err != nil {
 		return nil, err
@@ -96,7 +107,19 @@ func NewTmux(workdir, scratch, target string) (*Tmux, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tmux split-window: %v: %s", err, out)
 	}
-	return &Tmux{blocks: blocks{scratch: scratch}, Pane: strings.TrimSpace(string(out))}, nil
+	t := &Tmux{blocks: blocks{scratch: scratch}, Pane: strings.TrimSpace(string(out))}
+	// Typing before bash has read its rc would put the first block's line
+	// above the prompt, where nothing erases it.
+	ready := filepath.Join(scratch, "ready")
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			return t, nil
+		}
+		if time.Now().After(deadline) || !t.alive() {
+			t.Close()
+			return nil, errors.New("the shell pane didn't start")
+		}
+	}
 }
 
 func (t *Tmux) alive() bool {
@@ -251,3 +274,31 @@ func readTiming(dir string) (time.Time, time.Duration) {
 	}
 	return time.UnixMicro(start), time.Duration(end-start) * time.Microsecond
 }
+
+// writeEnv saves rollator's environment for the shell pane, NUL-separated,
+// in a file only the user can read. A pane started by tmux otherwise gets
+// the tmux server's environment, so variables exported before launching
+// rollator would be missing, unlike in the pipe backend. Values may be
+// secrets, so they never go on a command line. Variables that belong to
+// the pane itself (tmux's, the terminal's, bash's own) are left out.
+func writeEnv(path string) error {
+	var b strings.Builder
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if paneOwn[name] || strings.HasPrefix(name, "BASH") || !envName.MatchString(name) {
+			continue
+		}
+		b.WriteString(kv)
+		b.WriteByte(0)
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o600)
+}
+
+var (
+	envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	paneOwn = map[string]bool{
+		"TMUX": true, "TMUX_PANE": true, "TERM": true, "TERM_PROGRAM": true, "TERM_PROGRAM_VERSION": true,
+		"COLUMNS": true, "LINES": true, "PWD": true, "OLDPWD": true, "SHLVL": true, "_": true,
+		"SHELLOPTS": true, "UID": true, "EUID": true, "PPID": true, "PS1": true, "PROMPT_COMMAND": true,
+	}
+)

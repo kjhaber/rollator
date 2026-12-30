@@ -8,15 +8,15 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/exp/teatest"
-	"github.com/muesli/termenv"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/exp/teatest/v2"
 
 	"github.com/kjhaber/rollator/internal/plan"
 	"github.com/kjhaber/rollator/internal/runner"
@@ -26,8 +26,6 @@ import (
 // updating reports whether -update (teatest's flag) was given.
 func updating() bool { f := flag.Lookup("update"); return f != nil && f.Value.String() == "true" }
 
-func init() { lipgloss.SetColorProfile(termenv.Ascii) }
-
 // harness runs the stepper on a plan, in a headless shell.
 type harness struct {
 	t    *testing.T
@@ -36,9 +34,8 @@ type harness struct {
 	path string // the plan file
 	dir  string // the shell's working directory
 
-	mu   sync.Mutex
-	all  bytes.Buffer // everything the program has drawn
-	seen int          // how much of all earlier waits used up
+	mu  sync.Mutex
+	all bytes.Buffer // every screen snapshot taken, for checks over the whole session
 }
 
 func start(t *testing.T, src string) *harness { t.Helper(); return startWith(t, src, nil) }
@@ -71,48 +68,68 @@ func startWith(t *testing.T, src string, adjust func(*model)) *harness {
 	return h
 }
 
-// wait blocks until text appears in what the program draws next.
+// wait blocks until the screen shows text.
 func (h *harness) wait(text string) {
 	h.t.Helper()
+	h.waitFor(strconv.Quote(text), func(s string) bool { return strings.Contains(s, text) })
+}
+
+// waitFor polls the screen, as the model draws it, until ok accepts it.
+// Each snapshot is also kept in h.all, for checks over the whole session.
+func (h *harness) waitFor(what string, ok func(screen string) bool) {
+	h.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
-	buf := make([]byte, 64<<10)
+	last := ""
 	for time.Now().Before(deadline) {
-		n, _ := h.tm.Output().Read(buf)
-		h.mu.Lock()
-		h.all.Write(buf[:n])
-		if i := strings.Index(h.all.String()[h.seen:], text); i >= 0 {
-			h.seen += i + len(text)
-			h.mu.Unlock()
-			return
+		if s, got := h.snapshot(); got {
+			last = s
+			if ok(s) {
+				return
+			}
 		}
-		h.mu.Unlock()
-		if n == 0 {
-			time.Sleep(20 * time.Millisecond)
-		}
+		time.Sleep(25 * time.Millisecond)
 	}
-	h.t.Fatalf("timed out waiting for %q; screen so far:\n%s", text, tail(h.all.String(), 3000))
+	h.t.Fatalf("timed out waiting for %s; screen:\n%s", what, last)
+}
+
+// snapshot is the screen as drawn now, without styling.
+func (h *harness) snapshot() (string, bool) {
+	reply := make(chan string, 1)
+	h.tm.Send(snapshotMsg{reply})
+	select {
+	case s := <-reply:
+		s = ansi.Strip(s)
+		h.mu.Lock()
+		h.all.WriteString(s)
+		h.mu.Unlock()
+		return s, true
+	case <-time.After(time.Second):
+		return "", false
+	}
 }
 
 func (h *harness) key(keys ...string) {
 	for _, k := range keys {
 		switch k {
 		case "enter":
-			h.tm.Send(tea.KeyMsg{Type: tea.KeyEnter})
+			h.tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
+		case "shift+enter":
+			h.tm.Send(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift})
 		case "esc":
-			h.tm.Send(tea.KeyMsg{Type: tea.KeyEsc})
+			h.tm.Send(tea.KeyPressMsg{Code: tea.KeyEsc})
 		case "ctrl+c":
-			h.tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
+			h.tm.Send(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 		case "left":
-			h.tm.Send(tea.KeyMsg{Type: tea.KeyLeft})
+			h.tm.Send(tea.KeyPressMsg{Code: tea.KeyLeft})
 		case "down":
-			h.tm.Send(tea.KeyMsg{Type: tea.KeyDown})
+			h.tm.Send(tea.KeyPressMsg{Code: tea.KeyDown})
 		default:
-			h.tm.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+			h.tm.Send(tea.KeyPressMsg{Code: []rune(k)[0], Text: k})
 		}
 	}
 }
 
-func (h *harness) typeText(s string) { h.tm.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}) }
+func (h *harness) typeText(s string) { h.tm.Type(s) }
 
 // quit ends the program and returns the final model.
 func (h *harness) quit() *model {
@@ -140,9 +157,9 @@ const basic = "# Demo\n\n" +
 func TestRunStepsOneAtATime(t *testing.T) {
 	h := start(t, basic)
 	h.wait("enter: run")
-	h.key("enter") // setup
+	h.key("n") // setup, then on to step 1
 	h.wait("1 passed")
-	h.key("enter") // the selection moved on to step 1
+	h.key("n")
 	h.wait("2 passed")
 	m := h.quit()
 	if s := h.status(m, "1-greets"); s != runner.Passed {
@@ -365,8 +382,8 @@ func TestLayoutGolden(t *testing.T) {
 	defer sess.Close()
 	m := newModel(runner.New(p, sess), runner.Options{})
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
-	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	got := m.View()
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	got := ansi.Strip(m.render())
 
 	golden := filepath.Join("testdata", "layout.golden")
 	if updating() {
@@ -456,7 +473,7 @@ func TestAdvanceReturnsFocusToSteps(t *testing.T) {
 		m.copy = func(s string) error { copied = append(copied, s); return nil }
 	})
 	h.wait("enter: run")
-	h.key("l", "r") // run setup from command focus; it passes and moves on
+	h.key("l", "R") // run setup from command focus; it passes and moves on
 	h.wait("1 passed")
 	h.key("c") // copies the whole new step, as from the list
 	h.wait("copied")
@@ -468,26 +485,10 @@ func TestAdvanceReturnsFocusToSteps(t *testing.T) {
 
 var timingRe = regexp.MustCompile(`\d\d:\d\d:\d\d → \d\d:\d\d:\d\d · (\d+ms|\d+\.\ds|\d+m\d\ds)`)
 
-// waitRe blocks until the program draws something matching re.
+// waitRe blocks until the screen shows something matching re.
 func (h *harness) waitRe(re *regexp.Regexp) {
 	h.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	buf := make([]byte, 64<<10)
-	for time.Now().Before(deadline) {
-		n, _ := h.tm.Output().Read(buf)
-		h.mu.Lock()
-		h.all.Write(buf[:n])
-		if loc := re.FindStringIndex(h.all.String()[h.seen:]); loc != nil {
-			h.seen += loc[1]
-			h.mu.Unlock()
-			return
-		}
-		h.mu.Unlock()
-		if n == 0 {
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
-	h.t.Fatalf("timed out waiting for /%s/; screen so far:\n%s", re, tail(h.all.String(), 3000))
+	h.waitFor("/"+re.String()+"/", re.MatchString)
 }
 
 func TestTimesShownAndToggled(t *testing.T) {
@@ -505,8 +506,8 @@ func TestTimesShownAndToggled(t *testing.T) {
 	h.key("t")
 	h.wait("timestamps off")
 	m := h.quit()
-	if timingRe.MatchString(m.View()) {
-		t.Errorf("timing still drawn with timestamps off:\n%s", m.View())
+	if timingRe.MatchString(m.render()) {
+		t.Errorf("timing still drawn with timestamps off:\n%s", m.render())
 	}
 	if want := []bool{false, true, false}; !reflect.DeepEqual(shellTimes, want) {
 		t.Errorf("shell pane told %v, want %v", shellTimes, want)
@@ -523,7 +524,98 @@ func TestTimesOffFromTheStart(t *testing.T) {
 	h.key("enter")
 	h.wait("1 passed")
 	m := h.quit()
-	if timingRe.MatchString(h.all.String()) || timingRe.MatchString(m.View()) {
+	if timingRe.MatchString(h.all.String()) || timingRe.MatchString(m.render()) {
 		t.Error("timing drawn with timestamps off")
+	}
+}
+
+// Keys that run a step: lowercase stays to show the result; n, shift+enter
+// and R move on to the next step needing attention, but only after a pass.
+func TestRunKeysStayOrMoveOn(t *testing.T) {
+	for _, c := range []struct {
+		keys []string
+		want string // selected step afterwards
+	}{
+		{[]string{"enter"}, "setup"},
+		{[]string{"r"}, "setup"},
+		{[]string{"n"}, "1-greets"},
+		{[]string{"shift+enter"}, "1-greets"},
+		{[]string{"R"}, "1-greets"},
+		{[]string{"l", "R"}, "1-greets"}, // R runs the whole step from the command view too
+	} {
+		t.Run(strings.Join(c.keys, ","), func(t *testing.T) {
+			h := start(t, basic)
+			h.wait("enter: run")
+			h.key(c.keys...)
+			h.wait("1 passed")
+			m := h.quit()
+			if s := h.status(m, "setup"); s != runner.Passed {
+				t.Fatalf("setup = %s", s)
+			}
+			if got := m.cur().ID; got != c.want {
+				t.Errorf("selected %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
+func TestMoveOnKeysStayAfterFailure(t *testing.T) {
+	for _, k := range []string{"n", "shift+enter", "R"} {
+		t.Run(k, func(t *testing.T) {
+			h := start(t, "# x\n\n## 1. Fails\n\n```sh\necho no\n```\n\n```expect\nyes\n```\n\n## 2. Next\n\n```sh\ntrue\n```\n")
+			h.wait("enter: run")
+			h.key(k)
+			h.wait("1 failed")
+			m := h.quit()
+			if got := m.cur().ID; got != "1-fails" {
+				t.Errorf("selected %s after a failure, want to stay", got)
+			}
+		})
+	}
+}
+
+// In the command view, enter runs the picked command and stays; n and
+// shift+enter run it and move to the next command, for walking a step
+// line by line.
+func TestCommandKeysStayOrMoveOn(t *testing.T) {
+	for _, c := range []struct {
+		key, want string // the command c copies afterwards
+	}{
+		{"enter", "echo one"},
+		{"n", "X=changed"},
+		{"shift+enter", "X=changed"},
+	} {
+		t.Run(c.key, func(t *testing.T) {
+			var copied []string
+			h := startWith(t, multi, func(m *model) {
+				m.copy = func(s string) error { copied = append(copied, s); return nil }
+			})
+			h.wait("enter: run")
+			h.key("l", c.key)
+			h.wait("ran the selected command")
+			h.key("c")
+			h.wait("copied")
+			h.quit()
+			if len(copied) != 1 || copied[0] != c.want {
+				t.Errorf("picked %q afterwards, want %q", copied, c.want)
+			}
+		})
+	}
+}
+
+// At the last command, moving on stays put.
+func TestCommandMoveOnStopsAtLast(t *testing.T) {
+	var copied []string
+	h := startWith(t, multi, func(m *model) {
+		m.copy = func(s string) error { copied = append(copied, s); return nil }
+	})
+	h.wait("enter: run")
+	h.key("l", "down", "down", "down", "n")
+	h.wait("ran the selected command")
+	h.key("c")
+	h.wait("copied")
+	h.quit()
+	if len(copied) != 1 || copied[0] != "printf '%s\\n' a \\\n  b" {
+		t.Errorf("picked %q", copied)
 	}
 }

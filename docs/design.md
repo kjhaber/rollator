@@ -77,6 +77,7 @@ Rules:
 - `expect` and `assert` fences check the command fence just before them. An orphan is a parse error, with file and line.
 - The step ID is the first block's `name` attribute, or else a slug of the heading.
 - Steps titled `Setup`, `Cleanup` or `Teardown` are special, as described above. Setup and cleanup pass if they exit 0. Other steps need checks to *pass*.
+- Setup should be safe to run again: a reviewer often re-runs it, now that `enter` stays on a step. The example's Setup first stops the server and removes the scratch directory a previous run made. Make scratch directories with `mktemp -d "${TMPDIR:-/tmp}/name.XXXXXX"`: macOS's plain `mktemp -d` ignores TMPDIR.
 - `excludeFromRunAll=true` (Runme's attribute) keeps slow or costly steps out of `run` unless `--include id` is given.
 
 ### Assertions
@@ -114,6 +115,7 @@ internal/check      expect snapshots (wildcards, diff) and assert one-liners (go
 internal/shell      Session: one persistent bash; Pipe (headless) and Tmux (visible pane) backends
 internal/runner     step order, checks per block, statuses, redaction, verdicts, JSON/JUnit reports
 internal/tui        Bubble Tea stepper (tests: teatest, golden layout in testdata/)
+e2e                 the built binary in a private tmux server, driven with real keys
 ```
 
 ### The shell session
@@ -132,7 +134,7 @@ source "$D/cmd.sh" </dev/null >"$D/stdout" 2>"$D/stderr"; <record $? in $D/exit>
 There are two backends with one protocol:
 
 - **Pipe** (for `run`, or `step` outside tmux): `bash --norc` reads lines on stdin. Completion is a marker line on bash's own stdout. A timeout sends SIGINT, then SIGKILL, to bash's children only, so the session and its state survive.
-- **Tmux** (for `step` inside tmux): bash runs in a pane split below the TUI, a third of the window high. Rollator types a short line (` __rp N ROWS; source …; __rx $?`). A shell helper erases it and prints `$ ` and the block's code, so the pane looks exactly as if the person had pasted the command. Output streams live through `tee`, which also keeps the copies rollator checks. Completion is the exit file appearing (then rollator waits briefly for the `tee` copies to finish). A timeout sends `C-c`. **The pane is the same shell**, so `tab` puts you in it with every plan variable set. This turned out to be the prototype's best feature.
+- **Tmux** (for `step` inside tmux): bash runs in a pane split below the TUI, a third of the window high. Rollator types a short line (` __rp N ROWS; source …; __rx $?`). A shell helper erases it and prints `$ ` and the block's code, so the pane looks exactly as if the person had pasted the command. Output streams live through `tee`, which also keeps the copies rollator checks. Completion is the exit file appearing (then rollator waits briefly for the `tee` copies to finish). The pane gets rollator's environment, as the pipe backend does, rather than the tmux server's: rollator writes it to a private file that the pane's rc reads and deletes, so values never appear on a command line. Rollator waits for the pane's bash to say it's ready before typing anything. A timeout sends `C-c`. **The pane is the same shell**, so `tab` puts you in it with every plan variable set. This turned out to be the prototype's best feature.
 
 ### Secrets
 
@@ -151,9 +153,10 @@ A block often holds several commands. `→` moves focus into the step's commands
 
 | Key | Action |
 |---|---|
-| `enter` | run the step (or, with a command picked, just that command) |
+| `enter` | run the step and stay on it to show the result (or, with a command picked, just that command) |
+| `n` / `shift+enter` | run the step, then select the next step needing attention if it passed; with a command picked, run it and pick the next command. `shift+enter` needs a terminal that reports it (the kitty keyboard protocol; in tmux, `extended-keys`), so `n` is the one that always works |
 | `→` / `←` | pick individual commands in the step (`↑`/`↓` move between them), or go back to the step list |
-| `r` | run the whole step, with its checks |
+| `r` / `R` | run the whole step, with its checks: `r` stays, `R` moves on after a pass |
 | `c` | copy the picked command, or all the step's commands, to the clipboard |
 | `t` | show or hide timestamps, in the panel and the shell pane's prompt (`--no-times` starts with them hidden) |
 | `a` | run on until something needs a person (a failure or a manual step; unchecked steps don't stop it) |
@@ -191,7 +194,7 @@ The prototype was tried on an existing hand-written testplan for an HTTP job-que
 
 | Decision | Choice | Why |
 |---|---|---|
-| Language/stack | Go, Bubble Tea, lipgloss, gojq, yaml.v3 | single binary; same stack as Runme |
+| Language/stack | Go, Bubble Tea v2, lipgloss, gojq, yaml.v3 | single binary; same stack as Runme |
 | Command language | bash only | simplicity; real test suites cover the rest |
 | State between steps | one persistent bash per plan | matches how plans are written and run by hand; makes Hurl-style captures unnecessary (`L=$(jq …)` is a capture) |
 | Checks | `expect` snapshot + `assert` one-liners | snapshot for the common case, one-liners for JSON and unordered output |
@@ -204,7 +207,7 @@ The prototype was tried on an existing hand-written testplan for an HTTP job-que
 1. **How does Runme render `expect` and `assert` fences?** If Runme offers to run them as cells, rename them (for example `text {rollator=expect}`) or check whether `excludeFromRunAll` on them is enough. This needs a quick test with the `runme` binary, which isn't installed here.
 2. **Should `u` rewrite the plan in place, or write a patch for review?** In place is simplest, and git shows the diff.
 3. **Retry semantics:** should `{retry=…}` be per block or per step, and should the step's prose have to say it's idempotent?
-4. **Bubble Tea v1 or v2?** The prototype uses v1 (stable and familiar). v2 is worth a look before the TUI grows.
+4. **Bubble Tea v1 or v2?** Settled: v2, for `shift+enter` (it reads the kitty keyboard protocol). Its renderer redraws only changed cells, so the TUI tests read the screen through a snapshot message instead of searching the output stream.
 5. **Browser steps:** prototype them as shell steps that call `playwright-cli` or `agent-browser` (both keep a browser open between calls), plus a manual verdict. Add an `o` key to open a screenshot or URL that the step prints.
 
 ## Roadmap from here
@@ -212,7 +215,9 @@ The prototype was tried on an existing hand-written testplan for an HTTP job-que
 1. **Harden the prototype.**
    - Run cleanup on signals, and record run state so orphaned runs are detected.
    - Done: the runner reports progress through hooks and returns results for the TUI to record, so the TUI never reads state another goroutine writes. The data race the prototype had is gone, and `make all` runs the tests with `-race`.
-   - Done: teatest tests drive the TUI end to end (keys in, screen text, final state and plan file out), plus a golden file for the layout. Next: testscript tests for the CLI.
+   - Done: teatest tests drive the TUI in-process (keys in, screen text, final state and plan file out), plus a golden file for the layout.
+   - Done: an end-to-end suite (`e2e/`, part of `make all`, or `make e2e` alone) runs the built binary in a private tmux server and sends real keys, `shift+enter` included. It reads both the stepper and the shell pane, and after every scenario checks that the shell pane closed, TMPDIR is empty, nothing is still running, and bash printed no errors. It found three bugs the other tests couldn't: re-running the example's Setup leaked its scratch directory and server, the shell pane didn't get rollator's environment, and rollator could type into the pane before bash had started.
+   - Seen once and not reproduced: `bash: child setpgid (…): Operation not permitted` in the shell pane, after a block that started a background job. The e2e suite fails if it recurs.
 2. **Format features from the trial:** `expect {order=any}`, `{retry=…}`, short IDs, and `rollator run --update` (accept all, cram `-i` style).
 3. **Agent loop:**
    - A Markdown report (`--report-md`) that is short enough to paste into a coding agent's prompt.

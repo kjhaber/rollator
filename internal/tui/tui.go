@@ -13,12 +13,12 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
 	"github.com/aymanbagabas/go-osc52/v2"
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"github.com/kjhaber/rollator/internal/plan"
 	"github.com/kjhaber/rollator/internal/runner"
@@ -63,6 +63,8 @@ type model struct {
 	cmd        int        // selected command, across the step's blocks
 	cmdRun     *cmdResult // the last single command run
 	cmdRunning bool       // the running thing is one command, not the step
+	moveOn     bool       // after the running step passes, select the next step needing attention
+	cmdMoveOn  bool       // after the running command, pick the next command
 	selLine    int        // content line of the selected command, -1 if none
 
 	times         bool       // show when blocks ran and how long they took
@@ -95,7 +97,7 @@ func Run(r *runner.Runner, opts runner.Options, times bool) (*runner.Report, err
 		m.times = false
 		m.setShellTimes(false)
 	}
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	p := tea.NewProgram(m)
 	if _, err := p.Run(); err != nil {
 		return nil, err
 	}
@@ -106,7 +108,7 @@ func newModel(r *runner.Runner, opts runner.Options) *model {
 	ti := textinput.New()
 	ti.Placeholder = "notes (enter to save, esc to cancel)"
 	ti.CharLimit = 2000
-	m := &model{r: r, opts: opts, start: time.Now(), events: make(chan tea.Msg, 64), steps: r.Order(), notes: ti, vp: viewport.New(80, 20), copy: copyToClipboard, times: true}
+	m := &model{r: r, opts: opts, start: time.Now(), events: make(chan tea.Msg, 64), steps: r.Order(), notes: ti, vp: viewport.New(viewport.WithWidth(80), viewport.WithHeight(20)), copy: copyToClipboard, times: true}
 	m.setShellTimes = func(on bool) {
 		if s, ok := r.Shell.(interface {
 			SetTimes(context.Context, bool) error
@@ -115,7 +117,7 @@ func newModel(r *runner.Runner, opts runner.Options) *model {
 			go s.SetTimes(context.Background(), on)
 		}
 	}
-	m.msg = "enter: run · a: run until something needs you · ?: keys"
+	m.msg = "enter: run · n: run, then next · a: run until something needs you · ?: keys"
 	return m
 }
 
@@ -152,19 +154,22 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.listen()
 	case stepDoneMsg:
 		return m, m.stepDone(msg)
+	case snapshotMsg:
+		msg.reply <- m.render()
+		return m, nil
 	case cmdDoneMsg:
 		m.cmdDone(msg)
 		return m, nil
 	case editDoneMsg:
 		return m, m.editDone(msg)
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		return m, m.key(msg)
 	}
 	m.refresh()
 	return m, nil
 }
 
-func (m *model) key(k tea.KeyMsg) tea.Cmd {
+func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	switch m.mode {
 	case modeNotes:
 		switch k.String() {
@@ -251,24 +256,31 @@ func (m *model) key(k tea.KeyMsg) tea.Cmd {
 		}
 		m.focus = focusCmds
 		m.cmd = min(m.cmd, len(m.commands(st))-1)
-		m.msg = "↑/↓ pick a command · enter: run it · c: copy it · r: run the whole step · ←: back to steps"
+		m.msg = "↑/↓ pick a command · enter: run it · n: run it, then the next · c: copy it · r/R: run the whole step · ←: back"
 	case "left", "h", "esc":
 		m.focus = focusSteps
 		m.msg = ""
-	case "enter":
+	// Lowercase runs and stays, to show the result. n, shift+enter (where
+	// the terminal reports it) and R run and move on: to the next step
+	// needing attention after a pass, or to the next command.
+	case "enter", "n", "shift+enter":
+		moveOn := k.String() != "enter"
 		if m.focus == focusCmds {
+			m.cmdMoveOn = moveOn
 			return m.runCommand(st, m.cmd)
 		}
 		if !st.Automated() {
 			m.msg = "manual step: follow it, then p (pass) or f (fail)"
 			break
 		}
+		m.moveOn = moveOn
 		return m.run(st)
-	case "r":
+	case "r", "R":
 		if !st.Automated() {
 			m.msg = "manual step: follow it, then p (pass) or f (fail)"
 			break
 		}
+		m.moveOn = k.String() == "R"
 		return m.run(st)
 	case "c":
 		m.copyCommands(st)
@@ -278,6 +290,7 @@ func (m *model) key(k tea.KeyMsg) tea.Cmd {
 		m.msg = map[bool]string{true: "timestamps on", false: "timestamps off"}[m.times]
 	case "a":
 		m.queue = nil
+		m.moveOn = false
 		for _, s := range m.steps[m.sel:] {
 			if s.Kind == plan.KindCleanup {
 				continue
@@ -291,17 +304,18 @@ func (m *model) key(k tea.KeyMsg) tea.Cmd {
 		m.mode = modeNotes
 		m.notesPass = k.String() == "p"
 		m.notes.SetValue(res.Notes)
-		m.notes.Focus()
+		blink := m.notes.Focus()
 		verb := map[bool]string{true: "pass", false: "fail"}[m.notesPass]
 		m.msg = verb + ": add notes (optional) ›"
 		m.refresh()
-		return textinput.Blink
+		return blink
 	case "s":
 		m.r.Skip(st.ID, "skipped by reviewer")
 		m.advance()
 	case "u":
 		m.accept(st)
 	case "e":
+		m.moveOn = false
 		if !st.Automated() {
 			m.msg = "nothing to edit: this step has no commands"
 			break
@@ -310,7 +324,7 @@ func (m *model) key(k tea.KeyMsg) tea.Cmd {
 	case "tab", "!":
 		m.focusShell()
 	case "?":
-		m.msg = "enter run · a run on · → pick a command (enter runs it) · c copy · t times · p/f verdict · s skip · u accept · e edit & run · tab shell · q quit"
+		m.msg = "enter/r run · n/R run, then next · a run on · → commands · c copy · t times · p/f verdict · s skip · u accept · e edit · tab shell · q quit"
 	default:
 		m.scroll(k)
 	}
@@ -318,7 +332,7 @@ func (m *model) key(k tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-func (m *model) scroll(k tea.KeyMsg) {
+func (m *model) scroll(k tea.KeyPressMsg) {
 	m.followTail = false
 	switch k.String() {
 	case "pgdown", "ctrl+d", " ":
@@ -396,7 +410,7 @@ func (m *model) stepDone(msg stepDoneMsg) tea.Cmd {
 	switch msg.res.Status {
 	case runner.Passed:
 		m.msg = "passed"
-		if len(m.queue) == 0 && !m.quitting {
+		if m.moveOn && len(m.queue) == 0 && !m.quitting {
 			m.advance()
 		}
 	case runner.Unchecked:
@@ -630,9 +644,9 @@ func icon(s runner.Status) string {
 func (m *model) listWidth() int { return max(24, min(42, m.w/3)) }
 
 func (m *model) layout() {
-	m.vp.Width = max(20, m.w-m.listWidth()-3)
-	m.vp.Height = max(5, m.h-3)
-	m.notes.Width = m.w - 4
+	m.vp.SetWidth(max(20, m.w-m.listWidth()-3))
+	m.vp.SetHeight(max(5, m.h-3))
+	m.notes.SetWidth(m.w - 4)
 }
 
 func (m *model) refresh() {
@@ -640,17 +654,25 @@ func (m *model) refresh() {
 		return
 	}
 	atBottom := m.vp.AtBottom()
-	m.vp.SetContent(m.detail(m.vp.Width))
+	m.vp.SetContent(m.detail(m.vp.Width()))
 	if m.running != "" && !m.cmdRunning && (m.followTail || atBottom) {
 		m.vp.GotoBottom()
 	}
 	// Keep the selected command in view.
-	if m.focus == focusCmds && m.selLine >= 0 && (m.selLine < m.vp.YOffset || m.selLine >= m.vp.YOffset+m.vp.Height) {
+	if m.focus == focusCmds && m.selLine >= 0 && (m.selLine < m.vp.YOffset() || m.selLine >= m.vp.YOffset()+m.vp.Height()) {
 		m.vp.SetYOffset(max(0, m.selLine-2))
 	}
 }
 
-func (m *model) View() string {
+// View draws the stepper in the alternate screen.
+func (m *model) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	return v
+}
+
+// render draws the stepper as a string.
+func (m *model) render() string {
 	if m.w == 0 {
 		return ""
 	}
@@ -902,6 +924,11 @@ func (m *model) runCommand(st *plan.Step, i int) tea.Cmd {
 func (m *model) cmdDone(msg cmdDoneMsg) {
 	m.running, m.cmdRunning, m.liveDir = "", false, ""
 	m.cmdRun = msg.res
+	if m.cmdMoveOn {
+		// Whatever the exit status: the output stays shown under its block.
+		m.cmd = min(m.cmd+1, len(m.commands(m.cur()))-1)
+		m.cmdMoveOn = false
+	}
 	if msg.res.br.Error != "" {
 		m.msg = "the command errored: " + msg.res.br.Error
 	} else {
@@ -975,3 +1002,8 @@ func FormatDuration(d time.Duration) string {
 	}
 	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
 }
+
+// snapshotMsg asks for the screen as drawn now. Tests use it: Bubble Tea
+// v2 redraws only changed cells, so its output stream doesn't hold whole
+// lines to search.
+type snapshotMsg struct{ reply chan<- string }

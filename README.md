@@ -5,7 +5,7 @@ A tool to assist human review of what coding agents build. Rollator runs Markdow
 A plan is ordinary Markdown. Each `##` heading is a step, its `sh` fences are the commands, and optional `expect` / `assert` fences check them. All steps share one bash session, so variables set in Setup are there in step 9.
 
 ```sh
-make all                                    # vet, test, build bin/rollator
+make all                                    # vet, test (end-to-end tests need tmux), build bin/rollator
 bin/rollator list examples/kv-demo.md       # show the steps it found
 bin/rollator step PLAN.md                   # interactive; inside tmux, the shell gets a pane below
 bin/rollator run --report-json r.json PLAN.md   # headless; exit 1 on failure
@@ -17,6 +17,6 @@ See [docs/design.md](docs/design.md) for the format, architecture and what the p
 
 Status: prototype.
 
-In the stepper: `enter` runs a step and `a` keeps going until something needs you. `→` picks single commands (`enter` runs just that one), `c` copies, and `t` shows or hides timestamps. `p`/`f` record your verdict with notes, `u` accepts the output as the expected snapshot, `tab` jumps to the shell, and `?` lists the rest.
+In the stepper: `enter` runs a step and stays on it so you can read the result, while `n` (or `shift+enter`, in terminals that report it) runs it and moves on to the next step once it passes. `a` keeps going until something needs you. `→` picks single commands (`enter` runs just that one, `n` runs it and picks the next), `r`/`R` run the whole step (staying, or moving on), `c` copies, and `t` shows or hides timestamps. `p`/`f` record your verdict with notes, `u` accepts the output as the expected snapshot, `tab` jumps to the shell, and `?` lists the rest.
 
 License: MIT (see [LICENSE](LICENSE)).
