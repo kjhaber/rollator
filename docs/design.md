@@ -10,7 +10,7 @@ Rollator runs Markdown testplans: a person steps through them in a TUI, or CI ru
 - **Shell only.** Commands are bash. Anything that needs a real programming language belongs in the project's own test suite. Fences in other languages are documentation.
 - **One shell per plan.** Variables, functions and `cd` carry from step to step, exactly as when a person pastes the steps into a terminal.
 - **People and machines use the same plan.** A step's verdict comes from its checks, or from a person when it has none. CI and coding agents get reports that include the person's notes.
-- **Runme-compatible syntax where it overlaps.** That covers fence attributes (`{name=… excludeFromRunAll=true}`), so a plan also opens in Runme's notebook.
+- **Runme's syntax breaks ties.** When a format choice is otherwise even, pick what Runme uses, as with fence attributes (`{name=… excludeFromRunAll=true}`). Working in Runme is a nice-to-have, not a requirement.
 
 Non-goals for now: an HTTP DSL (use curl, or shell out to `hurl`), an embedded browser, and running languages other than bash.
 
@@ -248,14 +248,14 @@ The prototype was tried on an existing hand-written testplan for an HTTP job-que
 | Command language | bash only | simplicity; real test suites cover the rest |
 | State between steps | one persistent bash per plan | matches how plans are written and run by hand; makes Hurl-style captures unnecessary (`L=$(jq …)` is a capture) |
 | Checks | `expect` snapshot + `assert` one-liners | snapshot for the common case, one-liners for JSON and unordered output |
-| Runme compatibility | attribute syntax plus `name` and `excludeFromRunAll`; no dependency on Runme | Runme's TUI isn't importable; its attributes are cheap to match |
+| Runme compatibility | a tie-breaker only: attribute syntax plus `name` and `excludeFromRunAll`; no dependency on Runme | Runme's TUI isn't importable; its attributes are cheap to match, but working in Runme isn't a goal |
 | Parser | line-based scanner | exact line numbers; the format needs only headings and fences |
 | Manual steps | no syntax: a step without commands is manual; one with commands but no checks is unchecked | existing prose plans work as is |
 
 ## Open questions
 
-1. **How does Runme render `expect` and `assert` fences?** If Runme offers to run them as cells, rename them (for example `text {rollator=expect}`) or check whether `excludeFromRunAll` on them is enough. This needs a quick test with the `runme` binary, which isn't installed here.
-2. **Should `u` rewrite the plan in place, or write a patch for review?** In place is simplest, and git shows the diff.
+1. **How does Runme render `expect` and `assert` fences?** Dropped: working in Runme is a nice-to-have, so nobody needs to check.
+2. **Should `u` rewrite the plan in place, or write a patch for review?** Settled: in place. git shows the diff.
 3. **Retry semantics:** settled: no automatic retries (see trial finding 4).
 4. **Bubble Tea v1 or v2?** Settled: v2, for `shift+enter` (it reads the kitty keyboard protocol). Its renderer redraws only changed cells, so the TUI tests read the screen through a snapshot message instead of searching the output stream.
 5. **Browser steps:** prototype them as shell steps that call `playwright-cli` or `agent-browser` (both keep a browser open between calls), plus a manual verdict. Add an `o` key to open a screenshot or URL that the step prints.
