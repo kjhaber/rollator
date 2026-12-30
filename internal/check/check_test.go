@@ -101,3 +101,38 @@ func TestParseAssertionErrors(t *testing.T) {
 		}
 	}
 }
+
+// With order=any, lines match as a multiset: each expected line (with
+// [..] wildcards) takes a different output line, in any order. Extra
+// output lines fail it, unless the expect block has a "..." line.
+func TestSnapshotAnyOrder(t *testing.T) {
+	for _, c := range []struct {
+		name, want, got string
+		ok              bool
+		says            []string // in the failure message
+	}{
+		{"same order", "a\nb\nc\n", "a\nb\nc\n", true, nil},
+		{"shuffled", "a\nb\nc\n", "c\na\nb\n", true, nil},
+		{"duplicates count", "job done\njob done\n", "job done\n", false, []string{"missing:", "job done"}},
+		{"wildcards", "worker-[..] started\nworker-[..] started\nall up\n", "worker-2 started\nall up\nworker-1 started\n", true, nil},
+		// Needs real matching: a greedy pass gives "x[..]" the line "xy" and
+		// then "xy" has nothing left.
+		{"no greedy trap", "x[..]\nxy\n", "xy\nxz\n", true, nil},
+		{"unexpected line", "a\nb\n", "b\nboom\na\n", false, []string{"unexpected:", "boom"}},
+		{"extra allowed with ...", "a\n...\nb\n", "b\nnoise\na\nmore\n", true, nil},
+		{"missing with ...", "a\n...\n", "b\n", false, []string{"missing:", "a"}},
+		{"trailing blanks ignored", "a\nb\n\n", "b\na\n", true, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			msg, ok := SnapshotAnyOrder(c.want, c.got)
+			if ok != c.ok {
+				t.Fatalf("ok = %v, want %v\n%s", ok, c.ok, msg)
+			}
+			for _, s := range c.says {
+				if !strings.Contains(msg, s) {
+					t.Errorf("message lacks %q:\n%s", s, msg)
+				}
+			}
+		})
+	}
+}

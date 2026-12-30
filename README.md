@@ -9,6 +9,7 @@ make all                                    # vet, test (end-to-end tests need t
 bin/rollator list examples/kv-demo.md       # show the steps it found
 bin/rollator step PLAN.md                   # interactive; inside tmux, the shell gets a pane below
 bin/rollator run --report-json r.json PLAN.md   # headless; exit 1 on failure
+bin/rollator run --update PLAN.md            # rewrite the expect blocks that failed with the actual output
 bin/rollator cleanup PLAN.md                # run the cleanup of an earlier run that was killed first
 ```
 

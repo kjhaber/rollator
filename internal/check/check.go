@@ -385,3 +385,80 @@ func tokenize(s string) ([]token, error) {
 	}
 	return toks, nil
 }
+
+// SnapshotAnyOrder is Snapshot for expect {order=any}: output whose lines
+// come in no fixed order (parallel workers, map iteration). Each expected
+// line, [..] wildcards and all, must match a different output line. Output
+// lines left over fail it, unless the block has a "..." line. On failure
+// it lists the expected lines nothing matched and the output lines left.
+func SnapshotAnyOrder(want, got string) (string, bool) {
+	w, g := normLines(want), normLines(got)
+	extraOK := false
+	var pats []*regexp.Regexp
+	var lines []string
+	for _, l := range w {
+		if l == "..." {
+			extraOK = true
+			continue
+		}
+		pats, lines = append(pats, linePattern(l)), append(lines, l)
+	}
+	if len(g) == 1 && g[0] == "" {
+		g = nil
+	}
+	// Maximum bipartite matching (Kuhn's algorithm): expected line i takes
+	// output line owner⁻¹; small inputs, so the simple version will do.
+	owner := make([]int, len(g)) // output line -> expected line, or -1
+	for j := range owner {
+		owner[j] = -1
+	}
+	var try func(i int, seen []bool) bool
+	try = func(i int, seen []bool) bool {
+		for j := range g {
+			if seen[j] || !pats[i].MatchString(g[j]) {
+				continue
+			}
+			seen[j] = true
+			if owner[j] < 0 || try(owner[j], seen) {
+				owner[j] = i
+				return true
+			}
+		}
+		return false
+	}
+	matched := make([]bool, len(pats))
+	for i := range pats {
+		matched[i] = try(i, make([]bool, len(g)))
+	}
+	var missing, unexpected []string
+	for i, ok := range matched {
+		if !ok {
+			missing = append(missing, lines[i])
+		}
+	}
+	if !extraOK {
+		for j, o := range owner {
+			if o < 0 {
+				unexpected = append(unexpected, g[j])
+			}
+		}
+	}
+	if len(missing) == 0 && len(unexpected) == 0 {
+		return "", true
+	}
+	var b strings.Builder
+	b.WriteString("output doesn't match (lines in any order)\n")
+	if len(missing) > 0 {
+		b.WriteString("missing: expected lines no output line matched\n")
+		for _, l := range missing {
+			b.WriteString("  - " + l + "\n")
+		}
+	}
+	if len(unexpected) > 0 {
+		b.WriteString("unexpected: output lines no expected line matched\n")
+		for _, l := range unexpected {
+			b.WriteString("  + " + l + "\n")
+		}
+	}
+	return strings.TrimRight(b.String(), "\n"), false
+}

@@ -132,7 +132,7 @@ func Parse(path string, src []byte) (*Plan, error) {
 			}
 			if level == 2 {
 				flush()
-				cur = &Step{Title: title, Line: lineNo, ID: slug(title)}
+				cur = &Step{Title: title, Line: lineNo, ID: shortID(title), LongID: slug(title)}
 				switch strings.ToLower(title) {
 				case "setup":
 					cur.Kind = KindSetup
@@ -238,4 +238,20 @@ func unquote(s string) (string, error) {
 	var v string
 	err := json.Unmarshal([]byte(s), &v)
 	return v, err
+}
+
+var numbered = regexp.MustCompile(`^(\d+)[.)]\s`)
+
+// shortID is a step's id from its heading: the number of a numbered
+// heading ("8. The owner approves..." is "8"), else a slug of its first
+// four words.
+func shortID(title string) string {
+	if m := numbered.FindStringSubmatch(title); m != nil {
+		return m[1]
+	}
+	s := strings.Split(slug(title), "-")
+	if len(s) > 4 {
+		s = s[:4]
+	}
+	return strings.Join(s, "-")
 }

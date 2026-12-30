@@ -63,6 +63,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		junitOut = fs.String("report-junit", "", "write a JUnit XML report to `file`")
 		noTmux   = fs.Bool("no-tmux", false, "step: run the shell hidden, even inside tmux")
 		noTimes  = fs.Bool("no-times", false, "step: start with block timestamps hidden (t toggles them)")
+		update   = fs.Bool("update", false, "run: rewrite the expect blocks that failed with the actual output (like u in the stepper)")
 		includes stringList
 	)
 	fs.Var(&includes, "include", "run step `id` despite excludeFromRunAll (repeatable)")
@@ -140,6 +141,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		record(r, rec, workdir, scratch)
 		rep = runAll(ctx, r, opts, stdout)
 		finish(r, rec, path, stderr)
+		if *update {
+			ids, err := r.UpdateExpects()
+			switch {
+			case err != nil:
+				fmt.Fprintln(stderr, "rollator: --update:", err)
+			case len(ids) == 0:
+				fmt.Fprintln(stdout, "--update: no failing expect blocks to update")
+			default:
+				fmt.Fprintf(stdout, "--update: updated the expect blocks of step(s) %s in %s; run again to check\n", strings.Join(ids, ", "), path)
+			}
+		}
 	case "step":
 		var sess shell.Session
 		if os.Getenv("TMUX") != "" && !*noTmux {

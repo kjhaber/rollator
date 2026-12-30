@@ -75,7 +75,7 @@ Rules:
 - Each `##` heading starts a step. `#` is the title. `###` and below are part of the step's prose.
 - `sh`, `bash` and `shell` fences are commands, and all run in bash. A step may have several, run in order; the first failing block ends the step.
 - `expect` and `assert` fences check the command fence just before them. An orphan is a parse error, with file and line.
-- The step ID is the first block's `name` attribute, or else a slug of the heading.
+- The step ID is the first block's `name` attribute; else, for a numbered heading (`## 8. The owner approves…`), its number (`8`); else a slug of the heading's first four words. `--include` also accepts the full-title slug (`8-the-owner-approves-…`), which was the ID before.
 - Steps titled `Setup`, `Cleanup` or `Teardown` are special, as described above. Setup and cleanup pass if they exit 0. Other steps need checks to *pass*.
 - Setup should be safe to run again: a reviewer often re-runs it, now that `enter` stays on a step. The example's Setup first stops the server and removes the scratch directory a previous run made. Make scratch directories with `mktemp -d "${TMPDIR:-/tmp}/name.XXXXXX"`: macOS's plain `mktemp -d` ignores TMPDIR.
 - `excludeFromRunAll=true` (Runme's attribute) keeps slow or costly steps out of `run` unless `--include id` is given.
@@ -92,6 +92,14 @@ exit 0 | exit != 0
 ```
 
 Every block gets an implicit `exit 0` unless it asserts an exit code itself.
+
+### Expect snapshots
+
+An `expect` fence is the command's expected stdout, compared line by line. `[..]` inside a line matches any text, and a line that is just `...` matches any number of lines. Trailing whitespace and trailing blank lines don't count.
+
+`expect {order=any}` is for output whose line order varies (parallel workers, unordered maps). The lines match as a multiset: each expected line, wildcards and all, must match a different output line, in any order. Output lines left over fail it, unless the block has a `...` line. A failure lists the expected lines nothing matched, and the output lines left over.
+
+`rollator run --update` rewrites every expect block that failed with what its command printed (redacted, as everywhere), as the stepper's `u` does for one step. Blocks without an expect block are left alone. The run still reports the failures; the next run checks the new expectations.
 
 ### Step statuses
 
@@ -195,10 +203,10 @@ The prototype was tried on an existing hand-written testplan for an HTTP job-que
 
 1. **The persistent shell is the right core.** The plan ran unchanged: exported and unexported variables, `ID=$(jq …)` captures, `cd` in subshells, heredocs, `$SECONDS` polling loops and a background server. Converting it meant only adding frontmatter, about ten expect/assert blocks and one attribute.
 2. **Prose expectations drift from reality, so `u` is essential.** One step's prose showed a JSON response and a status code on one line, but the server ends its JSON with a newline. An expect block written from the prose was wrong. Expected workflow: agents write plans with prose and loose checks, a person runs them and freezes good output with `u`, and CI runs them `--strict` from then on.
-3. **Unordered output needs a better tool than a list of `contains`.** Two steps fan out work in parallel, so line order varies, and each needed 5–9 assert lines. Proposed: `expect {order=any}`, which matches lines as a multiset.
-4. **Sleeps are the plans' main flakiness and slowness.** Steps that wait on async work used `sleep 3`. Proposed: `{retry=10s}` on a block, which reruns it until its checks pass or the time runs out. This needs blocks to be idempotent, which plans should state.
+3. **Unordered output needs a better tool than a list of `contains`.** Two steps fan out work in parallel, so line order varies, and each needed 5–9 assert lines. Proposed: `expect {order=any}`, which matches lines as a multiset. (Since done: `expect {order=any}`.)
+4. **Sleeps are the plans' main flakiness and slowness.** Steps that wait on async work used `sleep 3`. Proposed: `{retry=10s}` on a block, which reruns it until its checks pass or the time runs out. This needs blocks to be idempotent, which plans should state. (Later decision: no automatic retries. Rollator stands in for a person at a terminal, who would notice a stuck command and decide what to do. Waiting is instead handled with timeouts on every command and guidance on what to do next; see the roadmap.)
 5. **Killing rollator without cleanup leaves servers running.** A killed tmux session left the plan's server listening on its fixed port. The next run quietly talked to the stale server, and its first step failed with confusing output. Needed: run cleanup on SIGHUP, SIGTERM and SIGINT, and record the run's state in a file so the next start can say "a previous run didn't clean up; run its cleanup?" Plans can help themselves by using a free port, as the kv example does. (Since done: see "Stopping, and runs that never cleaned up".)
-6. **Slug IDs from long headings are unwieldy** (`8-the-owner-approves-through-the-ui-and-the-loop-commits`). Cap them at about 4 words, or use the heading's number (`8`).
+6. **Slug IDs from long headings are unwieldy** (`8-the-owner-approves-through-the-ui-and-the-loop-commits`). Cap them at about 4 words, or use the heading's number (`8`). (Since done.)
 7. **Rollator's own shell plumbing must be invisible.** The first tmux transcript was unreadable: long `source '/var/folders/…'` lines. That led to the short self-erasing line and the helpers above.
 8. **Line-based parsing was enough,** and it gives exact line numbers for errors and for `u` rewrites. goldmark (or glamour, for rendering prose in the TUI) can come later for display only.
 
@@ -218,7 +226,7 @@ The prototype was tried on an existing hand-written testplan for an HTTP job-que
 
 1. **How does Runme render `expect` and `assert` fences?** If Runme offers to run them as cells, rename them (for example `text {rollator=expect}`) or check whether `excludeFromRunAll` on them is enough. This needs a quick test with the `runme` binary, which isn't installed here.
 2. **Should `u` rewrite the plan in place, or write a patch for review?** In place is simplest, and git shows the diff.
-3. **Retry semantics:** should `{retry=…}` be per block or per step, and should the step's prose have to say it's idempotent?
+3. **Retry semantics:** settled: no automatic retries (see trial finding 4).
 4. **Bubble Tea v1 or v2?** Settled: v2, for `shift+enter` (it reads the kitty keyboard protocol). Its renderer redraws only changed cells, so the TUI tests read the screen through a snapshot message instead of searching the output stream.
 5. **Browser steps:** prototype them as shell steps that call `playwright-cli` or `agent-browser` (both keep a browser open between calls), plus a manual verdict. Add an `o` key to open a screenshot or URL that the step prints.
 
@@ -230,7 +238,9 @@ The prototype was tried on an existing hand-written testplan for an HTTP job-que
    - Done: teatest tests drive the TUI in-process (keys in, screen text, final state and plan file out), plus a golden file for the layout.
    - Done: an end-to-end suite (`e2e/`, part of `make all`, or `make e2e` alone) runs the built binary in a private tmux server and sends real keys, `shift+enter` included. It reads both the stepper and the shell pane, and after every scenario checks that the shell pane closed, TMPDIR is empty, nothing is still running, and bash printed no errors. It found three bugs the other tests couldn't: re-running the example's Setup leaked its scratch directory and server, the shell pane didn't get rollator's environment, and rollator could type into the pane before bash had started.
    - Seen once and not reproduced: `bash: child setpgid (…): Operation not permitted` in the shell pane, after a block that started a background job. The e2e suite fails if it recurs.
-2. **Format features from the trial:** `expect {order=any}`, `{retry=…}`, short IDs, and `rollator run --update` (accept all, cram `-i` style).
+2. **Format features from the trial:**
+   - Done: `expect {order=any}`, short step IDs, and `rollator run --update`.
+   - Dropped: `{retry=…}`. In its place, next: a timeout on every command (15s by default, `{timeout=…}` per block), a countdown as it nears, and plan-written guidance on what to do when a command fails or hangs.
 3. **Agent loop:**
    - A Markdown report (`--report-md`) that is short enough to paste into a coding agent's prompt.
    - A skill or format reference that teaches agents to write plans.

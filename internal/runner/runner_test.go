@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -41,14 +43,14 @@ func TestRunAll(t *testing.T) {
 	rep := r.RunAll(context.Background(), Options{})
 
 	want := map[string]Status{
-		"setup":                Passed,
-		"1-passes":             Passed,
-		"2-fails-its-snapshot": Failed,
-		"3-expected-failure":   Passed,
-		"4-unchecked":          Unchecked,
-		"5-manual":             Manual,
-		"6-slow":               Skipped,
-		"cleanup":              Passed,
+		"setup":   Passed,
+		"1":       Passed,
+		"2":       Failed,
+		"3":       Passed,
+		"4":       Unchecked,
+		"5":       Manual,
+		"6":       Skipped,
+		"cleanup": Passed,
 	}
 	if len(rep.Steps) != len(want) {
 		t.Fatalf("got %d steps", len(rep.Steps))
@@ -62,11 +64,11 @@ func TestRunAll(t *testing.T) {
 		t.Error("report should not be OK with a failure")
 	}
 
-	unchecked := rep.step("4-unchecked")
+	unchecked := rep.step("4")
 	if out := unchecked.Blocks[0].Stdout; out != "token is [REDACTED:TOK]\n" {
 		t.Errorf("redaction: %q", out)
 	}
-	failed := rep.step("2-fails-its-snapshot")
+	failed := rep.step("2")
 	if len(failed.Blocks[0].Checks) == 0 || !strings.Contains(failed.Blocks[0].Checks[1].Message, "nope") {
 		t.Errorf("snapshot failure message: %+v", failed.Blocks[0].Checks)
 	}
@@ -128,7 +130,7 @@ func TestChecksSeeRedactedOutput(t *testing.T) {
 	r := newRunner(t, "---\nrollator:\n  redact: [TOK]\n---\n# x\n\n## Setup\n\n```sh\nTOK=hunter2\n```\n\n"+
 		"## 1. Prints it\n\n```sh\necho \"tok=$TOK\"\n```\n\n```expect\ntok=[REDACTED:TOK]\n```\n\n```assert\nstdout not contains \"hunter2\"\n```\n")
 	rep := r.RunAll(context.Background(), Options{})
-	if st := rep.step("1-prints-it"); st.Status != Passed {
+	if st := rep.step("1"); st.Status != Passed {
 		t.Fatalf("status = %s: %+v", st.Status, st.Blocks[0].Checks)
 	}
 }
@@ -137,7 +139,7 @@ func TestBlockTiming(t *testing.T) {
 	r := newRunner(t, "# x\n\n## 1. Naps\n\n```sh\nsleep 0.15\n```\n")
 	before := time.Now()
 	rep := r.RunAll(context.Background(), Options{})
-	b := rep.step("1-naps").Blocks[0]
+	b := rep.step("1").Blocks[0]
 	if b.Started.Before(before) || b.Started.After(time.Now()) {
 		t.Errorf("started = %v, run began %v", b.Started, before)
 	}
@@ -213,5 +215,72 @@ func TestRunCleanupRevivesADeadShell(t *testing.T) {
 	res := r.RunCleanup(context.Background(), Options{})
 	if !revived || len(res) != 1 || res[0].Status != Passed {
 		t.Fatalf("revived=%v cleanup=%+v", revived, res)
+	}
+}
+
+// --include takes a step's short id or its old, full-title one.
+func TestIncludeByEitherID(t *testing.T) {
+	for _, id := range []string{"6", "6-a-slow-one"} {
+		r := newRunner(t, "# x\n\n## 6. A slow one\n\n```sh {excludeFromRunAll=true}\necho hi\n```\n\n```expect\nhi\n```\n")
+		rep := r.RunAll(context.Background(), Options{Include: []string{id}})
+		if st := rep.step("6").Status; st != Passed {
+			t.Errorf("--include %s: slow step %s", id, st)
+		}
+	}
+}
+
+// expect {order=any} matches lines in any order.
+func TestExpectAnyOrder(t *testing.T) {
+	r := newRunner(t, "# x\n\n## 1. Workers\n\n```sh\nprintf 'b done\\na done\\n'\n```\n\n```expect {order=any}\na done\nb done\n```\n\n## 2. Workers again\n\n```sh\nprintf 'b done\\nc done\\n'\n```\n\n```expect {order=any}\na done\nb done\n```\n")
+	rep := r.RunAll(context.Background(), Options{})
+	if st := rep.step("1").Status; st != Passed {
+		t.Errorf("shuffled lines: %s", st)
+	}
+	s2 := rep.step("2")
+	if s2.Status != Failed {
+		t.Fatalf("wrong lines: %s", s2.Status)
+	}
+	var msg string
+	for _, c := range s2.Blocks[0].Checks {
+		if !c.Pass {
+			msg = c.Message
+		}
+	}
+	if !strings.Contains(msg, "missing") || !strings.Contains(msg, "a done") || !strings.Contains(msg, "c done") {
+		t.Errorf("message:\n%s", msg)
+	}
+}
+
+// UpdateExpects rewrites the expect blocks that failed with what the
+// command printed (redacted), leaving passing and unchecked blocks alone.
+func TestUpdateExpects(t *testing.T) {
+	src := "# x\n\n## 1. Stale\n\n```sh\necho new\n```\n\n```expect\nold\n```\n\n" +
+		"## 2. Fine\n\n```sh\necho same\n```\n\n```expect\nsame\n```\n\n" +
+		"## 3. Unchecked\n\n```sh\necho anything\n```\n\n" +
+		"## 4. Also stale\n\n```sh\nprintf 'b\\na\\n'\n```\n\n```expect {order=any}\nc\n```\n"
+	path := filepath.Join(t.TempDir(), "p.md")
+	os.WriteFile(path, []byte(src), 0o644)
+	p, err := plan.Parse(path, []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := shell.NewPipe(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	r := New(p, s)
+	r.RunAll(context.Background(), Options{})
+	updated, err := r.UpdateExpects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(updated, ",") != "1,4" {
+		t.Errorf("updated %v, want steps 1 and 4", updated)
+	}
+	got, _ := os.ReadFile(path)
+	want := strings.Replace(strings.Replace(src, "```expect\nold\n```", "```expect\nnew\n```", 1), "```expect {order=any}\nc\n```", "```expect {order=any}\nb\na\n```", 1)
+	if string(got) != want {
+		t.Errorf("plan now:\n%s\nwant:\n%s", got, want)
 	}
 }

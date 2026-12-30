@@ -217,7 +217,12 @@ func (r *Runner) runCheckedBlock(ctx context.Context, b *plan.Block, o Options, 
 	if b.Expect != nil {
 		hasChecks = true
 		c := check.Result{Check: "expect (line " + fmt.Sprint(b.Expect.Line) + ")", Pass: true}
-		if d, ok := check.Snapshot(b.Expect.Text, out.Stdout); !ok {
+		match := check.Snapshot
+		if b.Expect.Attrs["order"] == "any" {
+			c.Check = "expect, any order (line " + fmt.Sprint(b.Expect.Line) + ")"
+			match = check.SnapshotAnyOrder
+		}
+		if d, ok := match(b.Expect.Text, out.Stdout); !ok {
 			c.Pass, c.Message = false, r.Redact(d)
 		}
 		br.Checks = append(br.Checks, c)
@@ -299,7 +304,7 @@ func (r *Runner) RunAll(ctx context.Context, o Options) *Report {
 			r.Skip(st.ID, "setup failed")
 		case ctx.Err() != nil:
 			r.Skip(st.ID, "run interrupted")
-		case st.ExcludeFromRunAll && !slices.Contains(o.Include, st.ID):
+		case st.ExcludeFromRunAll && !slices.Contains(o.Include, st.ID) && !slices.Contains(o.Include, st.LongID):
 			r.Skip(st.ID, "excludeFromRunAll")
 		default:
 			res := r.RunStep(ctx, st, o, Hooks{})

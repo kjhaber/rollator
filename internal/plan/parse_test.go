@@ -109,7 +109,7 @@ func TestParse(t *testing.T) {
 	}
 
 	ui := p.Steps[2]
-	if ui.ID != "2-look-at-the-ui" || len(ui.Blocks) != 0 || ui.Automated() {
+	if ui.ID != "2" || len(ui.Blocks) != 0 || ui.Automated() {
 		t.Errorf("ui = %+v", ui)
 	}
 
@@ -162,5 +162,31 @@ func TestParseAttrs(t *testing.T) {
 				t.Errorf("%q: %s=%q want %q", in, k, got[k], v)
 			}
 		}
+	}
+}
+
+// Step IDs stay short: a block's name attribute wins; a numbered heading
+// is its number; anything else is a slug of its first four words.
+func TestShortStepIDs(t *testing.T) {
+	src := "# T\n\n" +
+		"## 8. The owner approves through the UI and the loop commits\n\n```sh\ntrue\n```\n\n" +
+		"## 12) Twelve\n\n```sh\ntrue\n```\n\n" +
+		"## 3. Named\n\n```sh {name=custom}\ntrue\n```\n\n" +
+		"## Check the logs for errors after the restart\n\nBy eye.\n\n" +
+		"## Setup\n\n```sh\ntrue\n```\n"
+	p, err := Parse("t.md", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range p.Steps {
+		got = append(got, s.ID)
+	}
+	want := []string{"8", "12", "custom", "check-the-logs-for", "setup"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("ids %v, want %v", got, want)
+	}
+	if s := p.Steps[0]; s.LongID != "8-the-owner-approves-through-the-ui-and-the-loop-commits" {
+		t.Errorf("long id %q", s.LongID)
 	}
 }

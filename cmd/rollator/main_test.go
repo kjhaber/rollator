@@ -142,3 +142,24 @@ func TestMain(m *testing.M) {
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
+
+// run --update rewrites the failing expect blocks; the run itself still
+// reports the failure, and the next run passes.
+func TestRunUpdate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.md")
+	os.WriteFile(path, []byte("# x\n\n## 1. Prints\n\n```sh\necho new\n```\n\n```expect\nold\n```\n"), 0o644)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"run", "--update", path}, &out, &errOut); code != 1 {
+		t.Fatalf("first run exit %d\n%s%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String()+errOut.String(), "updated") {
+		t.Errorf("doesn't say what it updated:\n%s%s", out.String(), errOut.String())
+	}
+	if b, _ := os.ReadFile(path); !strings.Contains(string(b), "```expect\nnew\n```") {
+		t.Errorf("plan not updated:\n%s", b)
+	}
+	out.Reset()
+	if code := run([]string{"run", path}, &out, &errOut); code != 0 {
+		t.Fatalf("second run exit %d\n%s", code, out.String())
+	}
+}
