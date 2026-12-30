@@ -132,7 +132,7 @@ source "$D/cmd.sh" </dev/null >"$D/stdout" 2>"$D/stderr"; <record $? in $D/exit>
 There are two backends with one protocol:
 
 - **Pipe** (for `run`, or `step` outside tmux): `bash --norc` reads lines on stdin. Completion is a marker line on bash's own stdout. A timeout sends SIGINT, then SIGKILL, to bash's children only, so the session and its state survive.
-- **Tmux** (for `step` inside tmux): bash runs in a pane split below the TUI, a third of the window high. Rollator types a short line (` __rp N ROWS; source …; __rx $?`). Shell helpers erase that line and print the block's code and output, so the pane reads as a transcript. Completion is the exit file appearing. A timeout sends `C-c`. **The pane is the same shell**, so `tab` puts you in it with every plan variable set. This turned out to be the prototype's best feature.
+- **Tmux** (for `step` inside tmux): bash runs in a pane split below the TUI, a third of the window high. Rollator types a short line (` __rp N ROWS; source …; __rx $?`). A shell helper erases it and prints `$ ` and the block's code, so the pane looks exactly as if the person had pasted the command. Output streams live through `tee`, which also keeps the copies rollator checks. Completion is the exit file appearing (then rollator waits briefly for the `tee` copies to finish). A timeout sends `C-c`. **The pane is the same shell**, so `tab` puts you in it with every plan variable set. This turned out to be the prototype's best feature.
 
 ### Secrets
 
@@ -155,6 +155,7 @@ A block often holds several commands. `→` moves focus into the step's commands
 | `→` / `←` | pick individual commands in the step (`↑`/`↓` move between them), or go back to the step list |
 | `r` | run the whole step, with its checks |
 | `c` | copy the picked command, or all the step's commands, to the clipboard |
+| `t` | show or hide timestamps, in the panel and the shell pane's prompt (`--no-times` starts with them hidden) |
 | `a` | run on until something needs a person (a failure or a manual step; unchecked steps don't stop it) |
 | `p` / `f` | pass/fail verdict, with optional notes (recorded in reports) |
 | `s` | skip |
@@ -164,9 +165,13 @@ A block often holds several commands. `→` moves focus into the step's commands
 | `ctrl+c` | interrupt the running block |
 | `q` | quit, offering to run cleanup first |
 
+### Timestamps
+
+Each block's output header in the panel ends with its timing, dim: `14:02:31 → 14:02:32 · 1.2s`. The shell pane's prompt shows the same for the last command, whether rollator ran it or the person typed it, plus ` · exit N` when it failed. The prompt's timing comes from bash itself (`PS0` and `EPOCHREALTIME`, so bash 5 or later), and the tmux backend reports those numbers to rollator, so the panel and the pane always agree. `t` hides both for demos. The JSON report records each block's start time and duration.
+
 ### Reports
 
-- **JSON** (`--report-json`) is for coding agents. Per step it records status, duration, verdict, notes and errors, and per block the code, exit code, stdout, stderr and each check with its message, all redacted.
+- **JSON** (`--report-json`) is for coding agents. Per step it records status, duration, verdict, notes and errors, and per block the code, start time, duration, exit code, stdout, stderr and each check with its message, all redacted.
 - **JUnit** (`--report-junit`) is for CI. Unchecked and manual steps count as skipped.
 
 ## What the prototype showed

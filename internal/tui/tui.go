@@ -64,6 +64,9 @@ type model struct {
 	cmdRun     *cmdResult // the last single command run
 	cmdRunning bool       // the running thing is one command, not the step
 	selLine    int        // content line of the selected command, -1 if none
+
+	times         bool       // show when blocks ran and how long they took
+	setShellTimes func(bool) // tells the shell pane; tests replace it
 }
 
 type (
@@ -85,8 +88,13 @@ type (
 )
 
 // Run runs the stepper until the person quits, and returns the report.
-func Run(r *runner.Runner, opts runner.Options) (*runner.Report, error) {
+// With times false, block timings start hidden (t shows them).
+func Run(r *runner.Runner, opts runner.Options, times bool) (*runner.Report, error) {
 	m := newModel(r, opts)
+	if !times {
+		m.times = false
+		m.setShellTimes(false)
+	}
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	if _, err := p.Run(); err != nil {
 		return nil, err
@@ -98,7 +106,15 @@ func newModel(r *runner.Runner, opts runner.Options) *model {
 	ti := textinput.New()
 	ti.Placeholder = "notes (enter to save, esc to cancel)"
 	ti.CharLimit = 2000
-	m := &model{r: r, opts: opts, start: time.Now(), events: make(chan tea.Msg, 64), steps: r.Order(), notes: ti, vp: viewport.New(80, 20), copy: copyToClipboard}
+	m := &model{r: r, opts: opts, start: time.Now(), events: make(chan tea.Msg, 64), steps: r.Order(), notes: ti, vp: viewport.New(80, 20), copy: copyToClipboard, times: true}
+	m.setShellTimes = func(on bool) {
+		if s, ok := r.Shell.(interface {
+			SetTimes(context.Context, bool) error
+		}); ok {
+			// In the background: the session runs it after any running block.
+			go s.SetTimes(context.Background(), on)
+		}
+	}
 	m.msg = "enter: run · a: run until something needs you · ?: keys"
 	return m
 }
@@ -256,6 +272,10 @@ func (m *model) key(k tea.KeyMsg) tea.Cmd {
 		return m.run(st)
 	case "c":
 		m.copyCommands(st)
+	case "t":
+		m.times = !m.times
+		m.setShellTimes(m.times)
+		m.msg = map[bool]string{true: "timestamps on", false: "timestamps off"}[m.times]
 	case "a":
 		m.queue = nil
 		for _, s := range m.steps[m.sel:] {
@@ -290,7 +310,7 @@ func (m *model) key(k tea.KeyMsg) tea.Cmd {
 	case "tab", "!":
 		m.focusShell()
 	case "?":
-		m.msg = "enter run · a run on · → pick a command (enter runs it) · c copy · p/f verdict · s skip · u accept · e edit & run · tab shell · q quit"
+		m.msg = "enter run · a run on · → pick a command (enter runs it) · c copy · t times · p/f verdict · s skip · u accept · e edit & run · tab shell · q quit"
 	default:
 		m.scroll(k)
 	}
@@ -721,7 +741,7 @@ func (m *model) detail(w int) string {
 		}
 		if r := m.cmdRun; r != nil && r.step == st.ID && r.block == i {
 			label := fmt.Sprintf("  ── output of one command, line %d (exit %d); the step's checks didn't run", blk.Line+r.cmd.StartLine, r.br.Exit)
-			b.WriteString(rule.Render(label) + "\n")
+			b.WriteString(rule.Render(label) + m.timing(r.br) + "\n")
 			writeOutput(&b, r.br)
 		} else if m.cmdRunning && selCmd != nil && selCmd.block == i && m.liveDir != "" {
 			out, errOut := shell.Live(m.liveDir)
@@ -757,7 +777,7 @@ func (m *model) detail(w int) string {
 				b.WriteString(errSty.Render(m.r.Redact(errOut)))
 			}
 		case br != nil:
-			b.WriteString(rule.Render(fmt.Sprintf("  ── output (exit %d)", br.Exit)) + "\n")
+			b.WriteString(rule.Render(fmt.Sprintf("  ── output (exit %d)", br.Exit)) + m.timing(br) + "\n")
 			writeOutput(&b, br)
 			for _, c := range br.Checks {
 				mark := okSty.Render("  ✓ ")
@@ -933,4 +953,25 @@ func copyToClipboard(s string) error {
 		return errors.New("no clipboard available")
 	}
 	return nil
+}
+
+// timing is a block's start → end · duration, dim, or "" with timestamps off.
+func (m *model) timing(br *runner.BlockResult) string {
+	if !m.times || br.Started.IsZero() {
+		return ""
+	}
+	d := time.Duration(br.DurationMS) * time.Millisecond
+	end := br.Started.Add(d)
+	return dim.Render(fmt.Sprintf("  %s → %s · %s", br.Started.Format("15:04:05"), end.Format("15:04:05"), FormatDuration(d)))
+}
+
+// FormatDuration is short and steady: 340ms, 1.2s, 2m03s.
+func FormatDuration(d time.Duration) string {
+	switch {
+	case d < time.Second:
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	case d < time.Minute:
+		return fmt.Sprintf("%d.%ds", int(d.Seconds()), int(d/(100*time.Millisecond))%10)
+	}
+	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
 }

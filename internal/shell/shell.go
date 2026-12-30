@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Session is a persistent shell.
@@ -37,6 +38,10 @@ type Session interface {
 type Result struct {
 	Dir  string
 	Exit int
+	// When the shell measured the block (zero if it can't: then callers
+	// time it themselves).
+	Started  time.Time
+	Duration time.Duration
 }
 
 func (r Result) Stdout() string { return readFile(filepath.Join(r.Dir, "stdout")) }

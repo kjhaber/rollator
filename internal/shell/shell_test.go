@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -189,5 +190,131 @@ func TestTmuxPaneOpensBelow(t *testing.T) {
 	}
 	if nh >= oh {
 		t.Errorf("shell pane height %d >= rollator's %d: the steps should keep most of the window", nh, oh)
+	}
+}
+
+// tmuxSession makes a Tmux session in a fresh detached tmux session.
+func tmuxSession(t *testing.T) *Tmux {
+	t.Helper()
+	mk, ok := backends(t)["tmux"]
+	if !ok {
+		t.Skip("no tmux")
+	}
+	s := mk(t, t.TempDir()).(*Tmux)
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func screen(t *testing.T, s *Tmux) string {
+	t.Helper()
+	out, _ := exec.Command("tmux", "capture-pane", "-p", "-J", "-S", "-", "-t", s.Pane).Output()
+	return string(out)
+}
+
+// In the pane, a block looks as if it had been pasted at the prompt: the
+// command after "$ ", then its output. No rollator plumbing.
+func TestTmuxTranscriptLooksTyped(t *testing.T) {
+	s := tmuxSession(t)
+	r := run(t, s, "echo hi\necho err >&2")
+	if r.Stdout() != "hi\n" || r.Stderr() != "err\n" {
+		t.Fatalf("captured stdout=%q stderr=%q", r.Stdout(), r.Stderr())
+	}
+	time.Sleep(200 * time.Millisecond)
+	sc := screen(t, s)
+	if !strings.Contains(sc, "$ echo hi\necho err >&2\n") {
+		t.Errorf("command not shown as typed:\n%s", sc)
+	}
+	for _, line := range []string{"\nhi\n", "\nerr\n"} {
+		if !strings.Contains(sc, line) {
+			t.Errorf("output %q missing:\n%s", line, sc)
+		}
+	}
+	for _, noise := range []string{"── block", "── output", "── exit", "__rp", "__rx", "source "} {
+		if strings.Contains(sc, noise) {
+			t.Errorf("pane shows %q:\n%s", noise, sc)
+		}
+	}
+}
+
+// Output reaches the pane while the block runs, as it would by hand.
+func TestTmuxOutputIsLive(t *testing.T) {
+	s := tmuxSession(t)
+	done := make(chan Result)
+	go func() { done <- run(t, s, "echo first\nsleep 2\necho second") }()
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for !strings.Contains(screen(t, s), "\nfirst\n") {
+		if time.Now().After(deadline) {
+			t.Fatalf("no live output:\n%s", screen(t, s))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if r := <-done; r.Stdout() != "first\nsecond\n" {
+		t.Fatalf("stdout = %q", r.Stdout())
+	}
+}
+
+var timingRe = regexp.MustCompile(`\d\d:\d\d:\d\d → \d\d:\d\d:\d\d · (\d+ms|\d+\.\ds|\d+m\d\ds)`)
+
+// lastPromptInfo is the first line of the pane's latest prompt.
+func lastPromptInfo(t *testing.T, s *Tmux) string {
+	t.Helper()
+	time.Sleep(200 * time.Millisecond)
+	lines := strings.Split(strings.TrimRight(screen(t, s), "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], "rollator ") {
+			return lines[i]
+		}
+	}
+	t.Fatalf("no prompt on screen:\n%s", screen(t, s))
+	return ""
+}
+
+// The prompt shows when the last command ran, how long it took, and its
+// exit status when it failed; rollator's own reads leave it alone; and it
+// can be turned off.
+func TestTmuxPromptShowsTiming(t *testing.T) {
+	s := tmuxSession(t)
+	if p := lastPromptInfo(t, s); timingRe.MatchString(p) {
+		t.Fatalf("timing before any command: %q", p)
+	}
+	run(t, s, "sleep 0.3")
+	p := lastPromptInfo(t, s)
+	if !timingRe.MatchString(p) || strings.Contains(p, "exit") {
+		t.Fatalf("after sleep: %q", p)
+	}
+	run(t, s, "false")
+	failed := lastPromptInfo(t, s)
+	if !strings.HasSuffix(failed, " · exit 1") {
+		t.Fatalf("after false: %q", failed)
+	}
+	if _, err := s.Vars(context.Background(), []string{"HOME"}); err != nil {
+		t.Fatal(err)
+	}
+	if p := lastPromptInfo(t, s); p != failed {
+		t.Errorf("a quiet read changed the prompt: %q, was %q", p, failed)
+	}
+	if err := s.SetTimes(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if p := lastPromptInfo(t, s); timingRe.MatchString(p) {
+		t.Errorf("timing shown after SetTimes(false): %q", p)
+	}
+	s.SetTimes(context.Background(), true)
+	if p := lastPromptInfo(t, s); p != failed {
+		t.Errorf("after SetTimes(true): %q, want %q", p, failed)
+	}
+}
+
+// The tmux backend reports the timing the shell measured, the same numbers
+// the prompt shows, not rollator's polling-inflated view.
+func TestTmuxReportsShellTiming(t *testing.T) {
+	s := tmuxSession(t)
+	before := time.Now()
+	r := run(t, s, "sleep 0.2")
+	if r.Started.Before(before.Add(-time.Second)) || r.Started.After(time.Now()) {
+		t.Errorf("started = %v", r.Started)
+	}
+	if r.Duration < 200*time.Millisecond || r.Duration > 290*time.Millisecond {
+		t.Errorf("duration = %v, want just over 200ms", r.Duration)
 	}
 }

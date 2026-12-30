@@ -26,14 +26,16 @@ type StepResult struct {
 
 // BlockResult is one command block's outcome.
 type BlockResult struct {
-	Line   int            `json:"line"`
-	Code   string         `json:"code"`
-	Exit   int            `json:"exit"`
-	Stdout string         `json:"stdout"`
-	Stderr string         `json:"stderr"`
-	Checks []check.Result `json:"checks,omitempty"`
-	Error  string         `json:"error,omitempty"`
-	Dir    string         `json:"-"`
+	Line       int            `json:"line"`
+	Code       string         `json:"code"`
+	Exit       int            `json:"exit"`
+	Started    time.Time      `json:"started"`
+	DurationMS int64          `json:"duration_ms"`
+	Stdout     string         `json:"stdout"`
+	Stderr     string         `json:"stderr"`
+	Checks     []check.Result `json:"checks,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	Dir        string         `json:"-"`
 }
 
 // Summary counts steps by status.

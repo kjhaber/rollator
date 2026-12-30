@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -461,5 +463,67 @@ func TestAdvanceReturnsFocusToSteps(t *testing.T) {
 	h.quit()
 	if len(copied) != 1 || copied[0] != "echo a\necho b" {
 		t.Fatalf("copied %q", copied)
+	}
+}
+
+var timingRe = regexp.MustCompile(`\d\d:\d\d:\d\d → \d\d:\d\d:\d\d · (\d+ms|\d+\.\ds|\d+m\d\ds)`)
+
+// waitRe blocks until the program draws something matching re.
+func (h *harness) waitRe(re *regexp.Regexp) {
+	h.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	buf := make([]byte, 64<<10)
+	for time.Now().Before(deadline) {
+		n, _ := h.tm.Output().Read(buf)
+		h.mu.Lock()
+		h.all.Write(buf[:n])
+		if loc := re.FindStringIndex(h.all.String()[h.seen:]); loc != nil {
+			h.seen += loc[1]
+			h.mu.Unlock()
+			return
+		}
+		h.mu.Unlock()
+		if n == 0 {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	h.t.Fatalf("timed out waiting for /%s/; screen so far:\n%s", re, tail(h.all.String(), 3000))
+}
+
+func TestTimesShownAndToggled(t *testing.T) {
+	var shellTimes []bool
+	h := startWith(t, "# x\n\n## 1. Prints\n\n```sh\necho hi\n```\n", func(m *model) {
+		m.setShellTimes = func(on bool) { shellTimes = append(shellTimes, on) }
+	})
+	h.wait("enter: run")
+	h.key("enter")
+	h.waitRe(timingRe) // next to the block's output; an unchecked step stays selected
+	h.key("t")
+	h.wait("timestamps off")
+	h.key("t")
+	h.wait("timestamps on")
+	h.key("t")
+	h.wait("timestamps off")
+	m := h.quit()
+	if timingRe.MatchString(m.View()) {
+		t.Errorf("timing still drawn with timestamps off:\n%s", m.View())
+	}
+	if want := []bool{false, true, false}; !reflect.DeepEqual(shellTimes, want) {
+		t.Errorf("shell pane told %v, want %v", shellTimes, want)
+	}
+}
+
+func TestTimesOffFromTheStart(t *testing.T) {
+	var shellTimes []bool
+	h := startWith(t, basic, func(m *model) {
+		m.setShellTimes = func(on bool) { shellTimes = append(shellTimes, on) }
+		m.times = false
+	})
+	h.wait("enter: run")
+	h.key("enter")
+	h.wait("1 passed")
+	m := h.quit()
+	if timingRe.MatchString(h.all.String()) || timingRe.MatchString(m.View()) {
+		t.Error("timing drawn with timestamps off")
 	}
 }

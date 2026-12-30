@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kjhaber/rollator/internal/plan"
 	"github.com/kjhaber/rollator/internal/shell"
@@ -129,5 +130,21 @@ func TestChecksSeeRedactedOutput(t *testing.T) {
 	rep := r.RunAll(context.Background(), Options{})
 	if st := rep.step("1-prints-it"); st.Status != Passed {
 		t.Fatalf("status = %s: %+v", st.Status, st.Blocks[0].Checks)
+	}
+}
+
+func TestBlockTiming(t *testing.T) {
+	r := newRunner(t, "# x\n\n## 1. Naps\n\n```sh\nsleep 0.15\n```\n")
+	before := time.Now()
+	rep := r.RunAll(context.Background(), Options{})
+	b := rep.step("1-naps").Blocks[0]
+	if b.Started.Before(before) || b.Started.After(time.Now()) {
+		t.Errorf("started = %v, run began %v", b.Started, before)
+	}
+	if b.DurationMS < 150 || b.DurationMS > 5000 {
+		t.Errorf("duration = %dms, want about 150", b.DurationMS)
+	}
+	if !strings.Contains(string(rep.JSON()), `"started":`) {
+		t.Error("JSON report has no block start time")
 	}
 }

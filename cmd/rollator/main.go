@@ -60,6 +60,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		jsonOut  = fs.String("report-json", "", "write a JSON report to `file`")
 		junitOut = fs.String("report-junit", "", "write a JUnit XML report to `file`")
 		noTmux   = fs.Bool("no-tmux", false, "step: run the shell hidden, even inside tmux")
+		noTimes  = fs.Bool("no-times", false, "step: start with block timestamps hidden (t toggles them)")
 		includes stringList
 	)
 	fs.Var(&includes, "include", "run step `id` despite excludeFromRunAll (repeatable)")
@@ -137,7 +138,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			sess = pp
 		}
 		defer sess.Close()
-		rep, err = tui.Run(runner.New(p, sess), opts)
+		rep, err = tui.Run(runner.New(p, sess), opts, !*noTimes)
 		if err != nil {
 			fmt.Fprintln(stderr, "rollator:", err)
 			return 2

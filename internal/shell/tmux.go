@@ -24,22 +24,53 @@ type Tmux struct {
 
 // rc sets up the pane's shell. The typed line for block N is
 //
-//	__rp N ROWS [q]; source "$__RD/cmd.sh" </dev/null >"$__RD/stdout" 2>"$__RD/stderr"; __rx $?
+//	__rp N ROWS; source "$__RD/cmd.sh" </dev/null > >(tee …stdout) 2> >(tee …stderr >&2); __rx $?
 //
-// __rp erases that line (ROWS rows) and shows the block's code; __rx records
-// the exit status and shows the output. With q (rollator's own reads, such
-// as variables to redact) nothing is shown. `source` stays at top level, not
-// in a function, so a block's `declare` still makes globals.
-const rc = `PS1='\[\e[2m\]rollator \w\[\e[0m\]\n\$ '
+// __rp erases that line (ROWS rows) and prints "$ " and the block's code, so
+// the pane looks as if the person had pasted the command. tee shows output
+// live and keeps a copy for rollator's checks; each tee marks when it has
+// finished, so rollator knows the copies are complete. __rx records the
+// exit status. With q (rollator's own reads, such as variables to redact),
+// output goes only to the files and nothing is shown. `source` stays at top
+// level, not in a function, so a block's `declare` still makes globals.
+//
+// The prompt's first line also shows the last command's timing, for
+// commands rollator runs and ones the person types alike: start → end ·
+// duration, plus the exit status when it failed. PS0 notes the start time
+// (bash 5+, for EPOCHREALTIME; older bash shows no timing). Quiet reads
+// leave the timing alone. __RT=0 hides it.
+const rc = `PS1='\[\e[2m\]rollator \w${__R_INFO}\[\e[0m\]\n\$ '
 HISTCONTROL=ignorespace
+__RT=1 __R_NIL= __R_START= __R_LAST= __R_INFO=
+[ -n "${EPOCHREALTIME-}" ] && PS0='${__R_NIL:0:$((__R_START=${EPOCHREALTIME/[.,]/}, 0))}'
+__rollator_prompt() {
+  local st=$? now d t0 t1 s
+  if [ -n "$__RQ" ]; then
+    __RQ=
+  elif [ -n "$__R_START" ]; then
+    now=${EPOCHREALTIME/[.,]/}
+    d=$(( now - __R_START ))
+    printf -v t0 '%(%H:%M:%S)T' $(( __R_START / 1000000 ))
+    printf -v t1 '%(%H:%M:%S)T' $(( now / 1000000 ))
+    if (( d < 1000000 )); then d="$(( d / 1000 ))ms"
+    elif (( d < 60000000 )); then d="$(( d / 1000000 )).$(( d / 100000 % 10 ))s"
+    else printf -v s '%02d' $(( d / 1000000 % 60 )); d="$(( d / 60000000 ))m${s}s"; fi
+    __R_LAST="$t0 → $t1 · $d"
+    (( st )) && __R_LAST+=" · exit $st"
+  fi
+  __R_START=
+  __R_INFO=
+  [ "$__RT" = 1 ] && [ -n "$__R_LAST" ] && __R_INFO="   $__R_LAST"
+}
+PROMPT_COMMAND=__rollator_prompt
 __rp() {
   __RD="$__RB/block-$(printf '%03d' "$1")"; __RQ=$3
   printf '\e[%sA\r\e[J' "$2"
-  [ -n "$__RQ" ] || { printf '\e[2m── block %s\e[0m\n' "$1"; sed 's/^/  /' "$__RD/cmd.sh"; printf '\e[2m── output\e[0m\n'; }
+  [ -n "$__RQ" ] || { printf '$ '; cat "$__RD/cmd.sh"; [ -z "$(tail -c1 "$__RD/cmd.sh")" ] || echo; }
 }
 __rx() {
+  [ -n "$__R_START" ] && echo "$__R_START ${EPOCHREALTIME/[.,]/}" >"$__RD/time"
   echo "$1" >"$__RD/exit.tmp"; mv "$__RD/exit.tmp" "$__RD/exit"
-  [ -n "$__RQ" ] || { cat "$__RD/stdout"; cat "$__RD/stderr" >&2; printf '\e[2m── exit %s\e[0m\n' "$1"; }
   return "$1"
 }
 `
@@ -100,11 +131,10 @@ func (t *Tmux) run(ctx context.Context, code string, started chan<- string, quie
 		return r, errors.New("shell exited")
 	}
 	// A leading space keeps the line out of history.
-	flag := ""
+	rest := `; source "$__RD/cmd.sh" </dev/null > >(tee "$__RD/stdout"; : >"$__RD/out.done") 2> >(tee "$__RD/stderr" >&2; : >"$__RD/err.done"); __rx $?`
 	if quiet {
-		flag = " q"
+		rest = ` q; source "$__RD/cmd.sh" </dev/null >"$__RD/stdout" 2>"$__RD/stderr"; __rx $?`
 	}
-	rest := fmt.Sprintf(`%s; source "$__RD/cmd.sh" </dev/null >"$__RD/stdout" 2>"$__RD/stderr"; __rx $?`, flag)
 	head := fmt.Sprintf(" __rp %d ", t.number(dir))
 	rows := t.rows(len("$ ") + len(head) + 2 + len(rest)) // the prompt's last line is "$ "
 	if quiet {
@@ -123,6 +153,10 @@ func (t *Tmux) run(ctx context.Context, code string, started chan<- string, quie
 	for range tick.C {
 		if n, ok := readExit(dir); ok {
 			r.Exit = n
+			if !quiet {
+				waitTees(dir)
+			}
+			r.Started, r.Duration = readTiming(dir)
 			if !interruptedAt.IsZero() {
 				return r, ctx.Err()
 			}
@@ -176,4 +210,44 @@ func (t *Tmux) rows(n int) int {
 		return 1
 	}
 	return (n + w - 1) / w
+}
+
+// waitTees waits for a block's tee processes to finish writing its output
+// files. A background job the block started can hold a tee open for as
+// long as it runs (its output still shows in the pane, as it would by
+// hand), so wait only briefly: the files then hold what the block printed.
+func waitTees(dir string) {
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		_, e1 := os.Stat(filepath.Join(dir, "out.done"))
+		_, e2 := os.Stat(filepath.Join(dir, "err.done"))
+		if e1 == nil && e2 == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// SetTimes shows or hides the timing on the prompt's first line.
+func (t *Tmux) SetTimes(ctx context.Context, on bool) error {
+	v := "0"
+	if on {
+		v = "1"
+	}
+	_, err := t.run(ctx, "__RT="+v+"\n", nil, true)
+	return err
+}
+
+// readTiming reads the start and end the shell recorded for a block, in
+// microseconds since the epoch. Zero values mean it couldn't (bash < 5).
+func readTiming(dir string) (time.Time, time.Duration) {
+	b, err := os.ReadFile(filepath.Join(dir, "time"))
+	if err != nil {
+		return time.Time{}, 0
+	}
+	var start, end int64
+	if n, _ := fmt.Sscan(string(b), &start, &end); n != 2 || end < start {
+		return time.Time{}, 0
+	}
+	return time.UnixMicro(start), time.Duration(end-start) * time.Microsecond
 }

@@ -179,9 +179,14 @@ func (r *Runner) runCheckedBlock(ctx context.Context, b *plan.Block, o Options, 
 			started(d)
 		}
 	}()
+	br.Started = time.Now()
 	sr, err := r.runBlock(bctx, b.Code, dirCh)
+	br.DurationMS = time.Since(br.Started).Milliseconds()
 	cancel()
 	br.Dir, br.Exit = sr.Dir, sr.Exit
+	if sr.Duration > 0 { // the shell measured it: more exact, and matches its prompt
+		br.Started, br.DurationMS = sr.Started, sr.Duration.Milliseconds()
+	}
 	// Checks see the redacted output, the same as people and reports do.
 	r.refreshSecrets(ctx)
 	out := check.Output{Stdout: r.Redact(sr.Stdout()), Stderr: r.Redact(sr.Stderr()), Exit: sr.Exit}
