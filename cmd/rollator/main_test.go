@@ -215,3 +215,13 @@ func TestProgressLine(t *testing.T) {
 		}
 	}
 }
+
+func TestRunShowsIfFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.md")
+	os.WriteFile(path, []byte("# x\n\n## Bad\n\n```sh\nfalse\n```\n\n```if-fails\nIs the server up?\nTry `curl localhost:8080`.\n```\n"), 0o644)
+	var out, errOut bytes.Buffer
+	run([]string{"run", path}, &out, &errOut)
+	if want := "       if it fails: Is the server up?\n                    Try `curl localhost:8080`.\n"; !strings.Contains(out.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, out.String())
+	}
+}

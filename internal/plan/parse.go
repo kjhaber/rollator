@@ -93,6 +93,12 @@ func Parse(path string, src []byte) (*Plan, error) {
 				code = strings.Join(body, "\n") + "\n"
 			}
 			lang, rest := splitInfo(info)
+			when := ""
+			if lang == "if-fails" && !strings.HasPrefix(strings.TrimSpace(rest), "{") {
+				if when, rest = strings.TrimSpace(rest), ""; when != "" && when != "timeout" {
+					return nil, fmt.Errorf("%s:%d: if-fails %s: want ```if-fails, or ```if-fails timeout for timeouts only", path, lineNo, when)
+				}
+			}
 			attrs, err := parseAttrs(rest)
 			if err != nil {
 				return nil, fmt.Errorf("%s:%d: %w", path, lineNo, err)
@@ -113,6 +119,11 @@ func Parse(path string, src []byte) (*Plan, error) {
 				if attrs["excludeFromRunAll"] == "true" {
 					cur.ExcludeFromRunAll = true
 				}
+			case lang == "if-fails":
+				if lastBlock == nil {
+					return nil, fmt.Errorf("%s:%d: if-fails block has no command block before it", path, lineNo)
+				}
+				lastBlock.IfFails = append(lastBlock.IfFails, Guidance{When: when, Text: strings.TrimSpace(code), Line: lineNo})
 			case lang == "expect" || lang == "assert":
 				if lastBlock == nil {
 					return nil, fmt.Errorf("%s:%d: %s block has no command block before it", path, lineNo, lang)

@@ -325,6 +325,15 @@ func printStep(w io.Writer, res *runner.StepResult) {
 				fmt.Fprintf(w, "       stderr: %s\n", trunc(strings.ReplaceAll(s, "\n", " ⏎ "), 300))
 			}
 		}
+		if b.Guidance != "" {
+			for i, l := range strings.Split(b.Guidance, "\n") {
+				lead := "       if it fails: "
+				if i > 0 {
+					lead = strings.Repeat(" ", len(lead))
+				}
+				fmt.Fprintln(w, strings.TrimRight(lead+l, " "))
+			}
+		}
 	}
 }
 

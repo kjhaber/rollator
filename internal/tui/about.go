@@ -21,6 +21,7 @@ var helpSections = []struct {
 		{"a", "run on until something needs you"},
 		{"e", "edit a copy of the step's commands and run it"},
 		{"ctrl+c  esc", "interrupt what's running"},
+		{"K", "kill -9 a command that ctrl+c didn't stop"},
 	}},
 	{"Moving", [][2]string{
 		{"↑ ↓  k j", "select a step, or a command"},

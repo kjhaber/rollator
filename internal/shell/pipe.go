@@ -23,11 +23,15 @@ type Pipe struct {
 	dead chan struct{}
 	mu   sync.Mutex // one block at a time
 
+	ready chan struct{} // closed once bash has set its traps
 	curMu sync.Mutex
 	cur   *pending // the block bash is running, until its done marker comes
 }
 
-const doneMarker = "__ROLLATOR_DONE__"
+const (
+	doneMarker  = "__ROLLATOR_DONE__"
+	readyMarker = "__ROLLATOR_READY__"
+)
 
 // NewPipe starts bash in workdir. Block files go under scratch.
 func NewPipe(workdir, scratch string) (*Pipe, error) {
@@ -62,9 +66,11 @@ func NewPipe(workdir, scratch string) (*Pipe, error) {
 	// Ctrl-C stops the whole block, as at a terminal, not just the command
 	// it's waiting on: a wait loop would just start its next sleep. (bash
 	// runs the trap once the child ends; `return` leaves the sourced block.)
-	if _, err := io.WriteString(in, "trap 'return 130 2>/dev/null' INT\n"); err != nil {
+	// Wait for it: a signal before bash has read the trap would kill it.
+	if _, err := io.WriteString(in, "trap 'return 130 2>/dev/null' INT; echo "+readyMarker+"\n"); err != nil {
 		return nil, err
 	}
+	p.ready = make(chan struct{})
 	go func() {
 		sc := bufio.NewScanner(out)
 		for sc.Scan() {
@@ -74,7 +80,15 @@ func NewPipe(workdir, scratch string) (*Pipe, error) {
 		errLog.Close()
 		close(p.dead)
 	}()
-	return p, nil
+	select {
+	case <-p.ready:
+		return p, nil
+	case <-p.dead:
+		return nil, errors.New("the shell didn't start")
+	case <-time.After(10 * time.Second):
+		p.cmd.Process.Kill()
+		return nil, errors.New("the shell didn't start")
+	}
 }
 
 type pending struct {
@@ -84,6 +98,10 @@ type pending struct {
 
 // finished takes a line from bash's stdout: a block's done marker.
 func (p *Pipe) finished(line string) {
+	if line == readyMarker {
+		close(p.ready)
+		return
+	}
 	p.curMu.Lock()
 	defer p.curMu.Unlock()
 	if p.cur != nil && line == doneMarker+" "+p.cur.tag {
@@ -133,6 +151,18 @@ func (p *Pipe) RunBlock(ctx context.Context, code string, o BlockOpts) (Result, 
 	}
 	stop := ctx.Done()
 	var grace <-chan time.Time
+	var recheck <-chan time.Time
+	signalled := map[int]bool{}
+	send := func() {
+		// Each process once: a second Ctrl-C means "force quit" to some.
+		for _, pr := range descendants(p.cmd.Process.Pid) {
+			if !signalled[pr.PID] {
+				signalled[pr.PID] = true
+				syscall.Kill(pr.PID, o.signal())
+			}
+		}
+		recheck = time.After(100 * time.Millisecond)
+	}
 	for {
 		select {
 		case <-cur.done:
@@ -145,8 +175,15 @@ func (p *Pipe) RunBlock(ctx context.Context, code string, o BlockOpts) (Result, 
 			return r, errors.New("shell exited during the block (did it call `exit`?)")
 		case <-stop:
 			stop = nil
-			p.Signal(o.signal())
+			if o.signal() == syscall.SIGINT {
+				p.cmd.Process.Signal(syscall.SIGINT) // the trap: leave the block
+			}
+			send()
 			grace = time.After(Grace)
+		case <-recheck:
+			// A Ctrl-C that lands just before the block starts its command
+			// would miss it: signal what the block has started since.
+			send()
 		case <-grace:
 			return r, &StuckError{Signal: o.signal(), Procs: p.Running()}
 		}

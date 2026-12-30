@@ -202,3 +202,27 @@ func TestBusyShell(t *testing.T) {
 		t.Errorf("%s %q\nwant %q", next.Status, next.Blocks[0].Error, want)
 	}
 }
+
+// A failed block carries its if-fails guidance into the result and the
+// reports; a passing one doesn't.
+func TestIfFailsGuidance(t *testing.T) {
+	r := newRunner(t, "# x\n\n## Ok\n\n```sh\ntrue\n```\n\n```if-fails\nnever shown\n```\n\n"+
+		"## Bad\n\n```sh\nfalse\n```\n\n```if-fails\nIs the server up?\n```\n\n"+
+		"## Slow\n\n```sh {timeout=300ms}\nsleep 30\n```\n\n```if-fails\ngeneral\n```\n\n```if-fails timeout\nThe queue may be stuck.\n```\n")
+	rep := r.RunAll(context.Background(), Options{})
+	if g := rep.step("ok").Blocks[0].Guidance; g != "" {
+		t.Errorf("passing block: %q", g)
+	}
+	if g := rep.step("bad").Blocks[0].Guidance; g != "Is the server up?" {
+		t.Errorf("failed block: %q", g)
+	}
+	if g := rep.step("slow").Blocks[0].Guidance; g != "The queue may be stuck." {
+		t.Errorf("timed-out block: %q", g)
+	}
+	if j := string(rep.JSON()); !strings.Contains(j, `"if_fails": "Is the server up?"`) {
+		t.Errorf("JSON lacks it:\n%s", j)
+	}
+	if x := string(rep.JUnit()); !strings.Contains(x, "Is the server up?") {
+		t.Errorf("JUnit lacks it:\n%s", x)
+	}
+}

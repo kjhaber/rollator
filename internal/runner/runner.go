@@ -136,6 +136,9 @@ func (r *Runner) Execute(ctx context.Context, st *plan.Step, o Options, h Hooks)
 				h.BlockStart(i, d)
 			}
 		})
+		if failed(br) {
+			br.Guidance = r.Redact(b.Guidance(br.TimedOut))
+		}
 		res.Blocks = append(res.Blocks, br)
 		if h.BlockDone != nil {
 			cp := *br
@@ -555,4 +558,9 @@ func (r *Runner) allHooks(st *plan.Step, o Options) Hooks {
 		return Hooks{}
 	}
 	return Hooks{BlockStart: func(i int, _ string) { r.OnBlockStart(st, i, r.BlockTimeout(o, st.Blocks[i])) }}
+}
+
+// failed reports whether a block errored or failed a check.
+func failed(br *BlockResult) bool {
+	return br.Error != "" || slices.ContainsFunc(br.Checks, func(c check.Result) bool { return !c.Pass })
 }

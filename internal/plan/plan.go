@@ -59,6 +59,7 @@ type Block struct {
 	Timeout   time.Duration // {timeout=…}; zero means the plan's
 	Signal    string        // {signal=…}: what stops it, INT (Ctrl-C) when empty; TERM, KILL, HUP or QUIT
 	Interrupt time.Duration // {interrupt=…}: send Signal after this long, as a person would
+	IfFails   []Guidance    // what to do when it fails: if-fails fences after it
 }
 
 // Expect is an expected-output snapshot.
@@ -74,4 +75,28 @@ type Command struct {
 	Text      string
 	StartLine int // 1-based, within the block's code
 	EndLine   int
+}
+
+// Guidance is an if-fails fence: Markdown telling the person what to do
+// when the command before it fails. When is "" for any failure, or
+// "timeout" for a timeout only.
+type Guidance struct {
+	When string
+	Text string
+	Line int
+}
+
+// Guidance is what to show when the block failed: on a timeout, its
+// timeout guidance if it has one; otherwise its general guidance.
+func (b *Block) Guidance(timedOut bool) string {
+	general := ""
+	for _, g := range b.IfFails {
+		switch {
+		case g.When == "timeout" && timedOut:
+			return g.Text
+		case g.When == "" && general == "":
+			general = g.Text
+		}
+	}
+	return general
 }

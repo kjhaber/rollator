@@ -37,7 +37,8 @@ type BlockResult struct {
 	Checks     []check.Result `json:"checks,omitempty"`
 	Error      string         `json:"error,omitempty"`
 	TimedOut   bool           `json:"timed_out,omitempty"`
-	Stuck      []shell.Proc   `json:"stuck,omitempty"` // processes it left running: they ignored the stop signal
+	Stuck      []shell.Proc   `json:"stuck,omitempty"`    // processes it left running: they ignored the stop signal
+	Guidance   string         `json:"if_fails,omitempty"` // the plan's if-fails advice, when it failed
 	Dir        string         `json:"-"`
 }
 
@@ -184,6 +185,12 @@ func failDetail(st *StepResult) string {
 			if !c.Pass {
 				fmt.Fprintf(&b, "%s: %s\n", c.Check, c.Message)
 			}
+		}
+		if bl.Error != "" {
+			fmt.Fprintf(&b, "error: %s\n", bl.Error)
+		}
+		if bl.Guidance != "" {
+			fmt.Fprintf(&b, "if it fails: %s\n", bl.Guidance)
 		}
 	}
 	return b.String()

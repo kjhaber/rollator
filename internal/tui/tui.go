@@ -92,8 +92,8 @@ type (
 		timeout time.Duration
 	}
 	// adjustMsg changes the model from a test.
-	adjustMsg func(*model)
-	blockDoneMsg  struct {
+	adjustMsg    func(*model)
+	blockDoneMsg struct {
 		i  int
 		br *runner.BlockResult
 	}
@@ -908,6 +908,9 @@ func (m *model) detail(w int) string {
 				if !c.Pass && c.Message != "" {
 					b.WriteString(indent(strings.TrimRight(c.Message, "\n"), "      ") + "\n")
 				}
+			}
+			if br.Guidance != "" {
+				b.WriteString(warnSty.Render("  ➜ if it fails:") + "\n" + indent(br.Guidance, "      ") + "\n")
 			}
 		}
 	}

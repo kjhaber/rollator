@@ -255,3 +255,50 @@ func TestBlockStopAttributes(t *testing.T) {
 		}
 	}
 }
+
+// if-fails fences tell the person what to do when the command before
+// them fails; "if-fails timeout" only when it times out. They aren't
+// part of the step's description.
+func TestIfFails(t *testing.T) {
+	src := "# T\n\n## Serve\n\nStart it.\n\n```sh\nserve\n```\n\n```if-fails\nCheck **port 8080** is free.\n```\n\n```if-fails timeout\nIt may be waiting on the database.\n```\n"
+	p, err := Parse("t.md", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := p.Steps[0]
+	g := st.Blocks[0].IfFails
+	if len(g) != 2 || g[0].When != "" || g[0].Text != "Check **port 8080** is free." || g[1].When != "timeout" || g[1].Text != "It may be waiting on the database." {
+		t.Fatalf("if-fails: %+v", g)
+	}
+	if st.Description != "Start it." {
+		t.Errorf("description %q", st.Description)
+	}
+	for _, bad := range []struct{ src, says string }{
+		{"## S\n\n```if-fails\nx\n```\n", "t.md:5: if-fails block has no command block before it"},
+		{"## S\n\n```sh\nx\n```\n\n```if-fails soon\ny\n```\n", "t.md:9: if-fails"},
+	} {
+		_, err := Parse("t.md", []byte("# T\n\n"+bad.src))
+		if err == nil || !strings.Contains(err.Error(), bad.says) {
+			t.Errorf("%q: err = %v", bad.src, err)
+		}
+	}
+}
+
+// Guidance picks what to show for a failed block: the timeout's own on a
+// timeout, else the general one.
+func TestGuidance(t *testing.T) {
+	b := &Block{IfFails: []Guidance{{Text: "general"}, {When: "timeout", Text: "slow"}}}
+	if g := b.Guidance(false); g != "general" {
+		t.Errorf("failure: %q", g)
+	}
+	if g := b.Guidance(true); g != "slow" {
+		t.Errorf("timeout: %q", g)
+	}
+	only := &Block{IfFails: []Guidance{{Text: "general"}}}
+	if g := only.Guidance(true); g != "general" {
+		t.Errorf("timeout without its own: %q", g)
+	}
+	if g := (&Block{IfFails: []Guidance{{When: "timeout", Text: "slow"}}}).Guidance(false); g != "" {
+		t.Errorf("failure with only timeout guidance: %q", g)
+	}
+}

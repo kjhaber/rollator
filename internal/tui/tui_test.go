@@ -827,3 +827,13 @@ func TestStuckCommandAndK(t *testing.T) {
 		t.Errorf("after: %q", out)
 	}
 }
+
+// A failed block shows the plan's if-fails advice under its checks.
+func TestIfFailsShows(t *testing.T) {
+	h := start(t, "# Demo\n\n## 1. Bad\n\n```sh\nfalse\n```\n\n```if-fails\nIs the server up?\n```\n")
+	h.wait("enter: run")
+	h.key("enter")
+	h.wait("if it fails")
+	h.wait("Is the server up?")
+	h.quit()
+}
