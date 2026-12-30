@@ -8,6 +8,16 @@ import (
 
 const homePage = "https://github.com/kjhaber/rollator"
 
+// releaseVersion is set from main when a release build stamps it in.
+// Empty or "dev" means fall back to the module or VCS version.
+var releaseVersion string
+
+// SetReleaseVersion records the version a release build was stamped with.
+func SetReleaseVersion(v string) { releaseVersion = v }
+
+// Version is rollator's version, for --version and the Help screen.
+func Version() string { return version() }
+
 // helpSections are the keys, grouped by what you're doing. The Help screen
 // shows them; keep them in step with key().
 var helpSections = []struct {
@@ -163,9 +173,13 @@ func walker(f, width int) []string {
 	return append(out, strings.Repeat("▔", width))
 }
 
-// version is rollator's version: the module version when installed with
-// go install, otherwise the commit it was built from.
+// version is rollator's version: the tag stamped into a release build,
+// the module version when installed with go install, otherwise the
+// commit it was built from.
 func version() string {
+	if releaseVersion != "" && releaseVersion != "dev" {
+		return releaseVersion
+	}
 	bi, ok := debug.ReadBuildInfo()
 	if !ok {
 		return "dev"

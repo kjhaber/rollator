@@ -144,7 +144,7 @@ The unchecked status lets prose-only plans run in CI on day one, as smoke tests.
 ## Architecture
 
 ```
-cmd/rollator        CLI: step | run | list | cleanup; flags; signals; text output
+cmd/rollator        CLI: step | run | list | cleanup | --version; flags; signals; text output
 internal/plan       line-based parser (headings + fences, exact line numbers) and AcceptExpect rewriting
 internal/check      expect snapshots (wildcards, diff) and assert one-liners (gojq)
 internal/shell      Session: one persistent bash; Pipe (headless) and Tmux (visible pane) backends
@@ -244,6 +244,7 @@ The prototype was tried on an existing hand-written testplan for an HTTP job-que
 | Decision | Choice | Why |
 |---|---|---|
 | Language/stack | Go, Bubble Tea v2, lipgloss, gojq, yaml.v3 | single binary; same stack as Runme |
+| Releases | git tag `v*` builds binaries and updates the Homebrew formula | `brew install` of a tagged binary; `--version` is the formula test |
 | Command language | bash only | simplicity; real test suites cover the rest |
 | State between steps | one persistent bash per plan | matches how plans are written and run by hand; makes Hurl-style captures unnecessary (`L=$(jq …)` is a capture) |
 | Checks | `expect` snapshot + `assert` one-liners | snapshot for the common case, one-liners for JSON and unordered output |

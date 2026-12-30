@@ -20,6 +20,12 @@ import (
 	"github.com/kjhaber/rollator/internal/tui"
 )
 
+// version is stamped by a release build (`-X main.version=…`). Local
+// builds leave it as "dev" and the TUI reports the commit instead.
+var version = "dev"
+
+func init() { tui.SetReleaseVersion(version) }
+
 const usage = `rollator: run Markdown testplans.
 
 Usage:
@@ -27,6 +33,7 @@ Usage:
   rollator run  [flags] PLAN.md   run every step without stopping (CI)
   rollator list PLAN.md           show the steps rollator found
   rollator cleanup PLAN.md        run the cleanup of earlier runs that stopped before it
+  rollator --version              print the version
   rollator PLAN.md                step on a terminal; run when CI is set or output isn't a terminal
 
 Flags:
@@ -46,6 +53,10 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 1 && (args[0] == "--version" || args[0] == "-version") {
+		fmt.Fprintf(stdout, "rollator %s\n", tui.Version())
+		return 0
+	}
 	mode := ""
 	if len(args) > 0 {
 		switch args[0] {

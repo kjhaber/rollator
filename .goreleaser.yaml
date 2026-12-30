@@ -1,0 +1,50 @@
+version: 2
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - main: ./cmd/rollator
+    binary: rollator
+    ldflags:
+      - -s -w -X main.version={{.Tag}}
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - formats:
+      - tar.gz
+    name_template: "rollator_{{.Version}}_{{.Os}}_{{.Arch}}"
+
+brews:
+  - name: rollator
+    directory: Formula
+    repository:
+      owner: kjhaber
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    homepage: https://github.com/kjhaber/rollator
+    description: "Run Markdown testplans step by step, or all at once in CI"
+    license: MIT
+    install: |
+      bin.install "rollator"
+    test: |
+      system "#{bin}/rollator", "--version"
+
+checksum:
+  name_template: "rollator_{{.Version}}_checksums.txt"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"

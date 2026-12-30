@@ -62,6 +62,22 @@ func TestExamplePlan(t *testing.T) {
 	}
 }
 
+// Homebrew's formula test runs `rollator --version`; it must succeed
+// without a plan file.
+func TestVersionFlag(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--version"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d\n%s%s", code, out.String(), errOut.String())
+	}
+	got := strings.TrimSpace(out.String())
+	if !strings.HasPrefix(got, "rollator ") || strings.TrimPrefix(got, "rollator ") == "" {
+		t.Fatalf("stdout %q, want rollator <version>", out.String())
+	}
+	if errOut.Len() != 0 {
+		t.Errorf("stderr %q, want empty", errOut.String())
+	}
+}
+
 func TestListAndBadPlan(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"list", "../../examples/kv-demo.md"}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "excludeFromRunAll") {

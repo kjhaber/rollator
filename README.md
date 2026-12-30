@@ -4,6 +4,14 @@ A tool to assist human review of what coding agents build. Rollator runs Markdow
 
 A plan is ordinary Markdown. Each `##` heading is a step, its `sh` fences are the commands, and optional `expect` / `assert` fences check them. All steps share one bash session, so variables set in Setup are there in step 9.
 
+## Install
+
+```sh
+brew install kjhaber/tap/rollator
+```
+
+Or build from source (Go 1.26 or later): `make build` writes `bin/rollator`. A release is a git tag `v*`; GitHub Actions then builds the binaries and updates the Homebrew formula.
+
 ```sh
 make all                                    # vet, test (end-to-end tests need tmux), build bin/rollator
 bin/rollator list examples/kv-demo.md       # show the steps it found
@@ -11,6 +19,7 @@ bin/rollator step PLAN.md                   # interactive; inside tmux, the shel
 bin/rollator run --report-json r.json PLAN.md   # headless; exit 1 on failure
 bin/rollator run --update PLAN.md            # rewrite the expect blocks that failed with the actual output
 bin/rollator cleanup PLAN.md                # run the cleanup of an earlier run that was killed first
+bin/rollator --version                      # print the version
 ```
 
 `examples/kv-demo.md` tests a toy key-value CLI (`examples/kv.sh`) and a small HTTP server, and shows every kind of step the format has. Run it from the repo root: `bin/rollator step examples/kv-demo.md` (it needs `jq`, `curl` and `python3`). `make all` also runs it headless as a test.
