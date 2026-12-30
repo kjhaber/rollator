@@ -1,0 +1,14 @@
+# Tool versions for working on rollator: `mise install` sets them up.
+#
+# Not pinned here, on purpose:
+# - tmux: rollator and the end-to-end tests talk to the tmux server you are
+#   already running, and a tmux client of another version can't talk to it.
+#   Use your system tmux (3.x; the e2e suite skips without tmux).
+# - bash: the shell rollator runs plans in. Version 5 or later is needed for
+#   the prompt's timing line (macOS ships 3.2; brew install bash).
+# - curl: the example plan uses it; it comes with the OS.
+
+[tools]
+go = "1.26.12"   # keep in step with the go line in go.mod
+python = "3.12"  # the example plan's HTTP server (python3 -m http.server)
+jq = "1.8.2"     # the example plan's assertions use jq
