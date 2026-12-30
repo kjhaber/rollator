@@ -782,3 +782,48 @@ func TestSignalInterruptsARunningStep(t *testing.T) {
 		t.Errorf("step = %s, want errored (interrupted)", s)
 	}
 }
+
+// age makes the running block look older than it is, so a test needn't
+// wait out a timeout.
+func (h *harness) age(d time.Duration) {
+	h.tm.Send(adjustMsg(func(m *model) { m.skew += d }))
+}
+
+// The footer counts down to a block's timeout, then says it's past it;
+// nothing stops the command until the person does.
+func TestTimeoutCountdown(t *testing.T) {
+	h := start(t, "# Demo\n\n## 1. Waits\n\n```sh {timeout=15s}\nsleep 30\n```\n")
+	h.wait("enter: run")
+	h.key("enter")
+	h.wait("ctrl+c: interrupt")
+	h.age(11 * time.Second)
+	h.waitRe(regexp.MustCompile(`times out in [1-4]s`))
+	h.age(5 * time.Second)
+	h.wait("past its 15s timeout")
+	h.key("ctrl+c")
+	h.wait("errored")
+	h.quit()
+}
+
+// A command that ignores Ctrl-C: the stepper says what's still running
+// and K kills it, so the shell is free again.
+func TestStuckCommandAndK(t *testing.T) {
+	h := start(t, "# Demo\n\n## 1. Stubborn\n\n```sh\n(trap '' INT; exec sleep 33)\n```\n\n## 2. After\n\n```sh\necho still here\n```\n")
+	h.wait("enter: run")
+	h.key("enter")
+	h.wait("ctrl+c: interrupt")
+	h.key("ctrl+c")
+	h.waitRe(regexp.MustCompile(`still running · K: kill -9 \d+`))
+	h.key("down", "enter")
+	h.wait("2 errored") // the shell is busy
+	h.waitRe(regexp.MustCompile(`still running · K: kill -9 \d+`))
+	h.key("K")
+	h.waitRe(regexp.MustCompile(`sent kill -9 to \d+`))
+	h.waitFor("shell free", func(string) bool { return len(h.r.Stuck()) == 0 })
+	h.key("enter")
+	h.wait("1 unchecked")
+	m := h.quit()
+	if out := m.r.Results["after"].Blocks[0].Stdout; out != "still here\n" {
+		t.Errorf("after: %q", out)
+	}
+}

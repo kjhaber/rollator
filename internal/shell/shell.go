@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -29,6 +30,15 @@ type Session interface {
 	// first, the block is interrupted and Run returns ctx's error; the
 	// session stays usable.
 	Run(ctx context.Context, code string) (Result, error)
+	// RunBlock runs one of a plan's blocks. When ctx ends it sends the
+	// block's signal (Ctrl-C by default); if the block hasn't ended within
+	// Grace, it returns a StuckError and leaves the block running: the
+	// session is busy (BusyError) until it ends. Nothing is killed unasked.
+	RunBlock(ctx context.Context, code string, o BlockOpts) (Result, error)
+	// Signal sends sig to the block that is running, if any.
+	Signal(sig syscall.Signal) error
+	// Running lists the processes of a block still running, if any.
+	Running() []Proc
 	// Vars reads shell variables, exported or not.
 	Vars(ctx context.Context, names []string) (map[string]string, error)
 	// Snapshot captures the shell's variables, functions and working

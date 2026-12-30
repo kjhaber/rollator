@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kjhaber/rollator/internal/check"
+	"github.com/kjhaber/rollator/internal/shell"
 )
 
 // StepResult is one step's outcome.
@@ -35,6 +36,8 @@ type BlockResult struct {
 	Stderr     string         `json:"stderr"`
 	Checks     []check.Result `json:"checks,omitempty"`
 	Error      string         `json:"error,omitempty"`
+	TimedOut   bool           `json:"timed_out,omitempty"`
+	Stuck      []shell.Proc   `json:"stuck,omitempty"` // processes it left running: they ignored the stop signal
 	Dir        string         `json:"-"`
 }
 

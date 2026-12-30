@@ -18,11 +18,13 @@ import (
 // stdout is the control channel, which only rollator's done markers use.
 type Pipe struct {
 	blocks
-	cmd   *exec.Cmd
-	in    io.WriteCloser
-	lines chan string
-	dead  chan struct{}
-	mu    sync.Mutex // one block at a time
+	cmd  *exec.Cmd
+	in   io.WriteCloser
+	dead chan struct{}
+	mu   sync.Mutex // one block at a time
+
+	curMu sync.Mutex
+	cur   *pending // the block bash is running, until its done marker comes
 }
 
 const doneMarker = "__ROLLATOR_DONE__"
@@ -56,11 +58,17 @@ func NewPipe(workdir, scratch string) (*Pipe, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	p := &Pipe{blocks: blocks{scratch: scratch}, cmd: cmd, in: in, lines: make(chan string, 16), dead: make(chan struct{})}
+	p := &Pipe{blocks: blocks{scratch: scratch}, cmd: cmd, in: in, dead: make(chan struct{})}
+	// Ctrl-C stops the whole block, as at a terminal, not just the command
+	// it's waiting on: a wait loop would just start its next sleep. (bash
+	// runs the trap once the child ends; `return` leaves the sourced block.)
+	if _, err := io.WriteString(in, "trap 'return 130 2>/dev/null' INT\n"); err != nil {
+		return nil, err
+	}
 	go func() {
 		sc := bufio.NewScanner(out)
 		for sc.Scan() {
-			p.lines <- sc.Text()
+			p.finished(sc.Text())
 		}
 		cmd.Wait()
 		errLog.Close()
@@ -69,17 +77,43 @@ func NewPipe(workdir, scratch string) (*Pipe, error) {
 	return p, nil
 }
 
-func (p *Pipe) Run(ctx context.Context, code string) (Result, error) {
-	return p.RunNotify(ctx, code, nil)
+type pending struct {
+	tag  string
+	done chan struct{}
 }
 
-// RunNotify is Run, sending the block's dir on started (then closing it)
-// as soon as the block's files exist.
-func (p *Pipe) RunNotify(ctx context.Context, code string, started chan<- string) (Result, error) {
+// finished takes a line from bash's stdout: a block's done marker.
+func (p *Pipe) finished(line string) {
+	p.curMu.Lock()
+	defer p.curMu.Unlock()
+	if p.cur != nil && line == doneMarker+" "+p.cur.tag {
+		close(p.cur.done)
+		p.cur = nil
+	}
+}
+
+func (p *Pipe) busy() bool {
+	p.curMu.Lock()
+	defer p.curMu.Unlock()
+	return p.cur != nil
+}
+
+func (p *Pipe) Run(ctx context.Context, code string) (Result, error) {
+	return p.RunBlock(ctx, code, BlockOpts{})
+}
+
+// RunBlock runs one of a plan's blocks. When ctx ends it sends the block's
+// signal, and if the block hasn't ended within Grace, returns a
+// StuckError, leaving it running.
+func (p *Pipe) RunBlock(ctx context.Context, code string, o BlockOpts) (Result, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.busy() {
+		notify(o.Started, "")
+		return Result{}, &BusyError{Procs: p.Running()}
+	}
 	dir, err := p.next(code)
-	notify(started, dir)
+	notify(o.Started, dir)
 	if err != nil {
 		return Result{}, err
 	}
@@ -90,41 +124,58 @@ func (p *Pipe) RunNotify(ctx context.Context, code string, started chan<- string
 	default:
 	}
 	tag := filepath.Base(dir)
+	cur := &pending{tag: tag, done: make(chan struct{})}
+	p.curMu.Lock()
+	p.cur = cur
+	p.curMu.Unlock()
 	if _, err := fmt.Fprintf(p.in, "%s; echo %s %s\n", runLine(dir), doneMarker, tag); err != nil {
 		return r, fmt.Errorf("shell exited: %w", err)
 	}
-	interrupted := false
+	stop := ctx.Done()
 	var grace <-chan time.Time
 	for {
 		select {
-		case l := <-p.lines:
-			if l == doneMarker+" "+tag {
-				r.Exit, _ = readExit(dir)
-				if interrupted {
-					return r, ctx.Err()
-				}
-				return r, nil
+		case <-cur.done:
+			r.Exit, _ = readExit(dir)
+			if grace != nil {
+				return r, ctx.Err()
 			}
+			return r, nil
 		case <-p.dead:
-			// Drain any marker that raced with the exit.
 			return r, errors.New("shell exited during the block (did it call `exit`?)")
-		case <-ctx.Done():
-			if !interrupted {
-				// Interrupt the block's processes, not bash itself, so the
-				// session and its state survive.
-				interrupted = true
-				p.signalChildren("INT")
-				grace = time.After(2 * time.Second)
-			}
+		case <-stop:
+			stop = nil
+			p.Signal(o.signal())
+			grace = time.After(Grace)
 		case <-grace:
-			p.signalChildren("KILL")
-			grace = nil
+			return r, &StuckError{Signal: o.signal(), Procs: p.Running()}
 		}
 	}
 }
 
-func (p *Pipe) signalChildren(sig string) {
-	exec.Command("pkill", "-"+sig, "-P", fmt.Sprint(p.cmd.Process.Pid)).Run()
+// Signal sends sig to the running block's processes. For SIGINT, bash
+// gets it too, and leaves the block once the command it waits on ends.
+func (p *Pipe) Signal(sig syscall.Signal) error {
+	if !p.busy() {
+		return nil
+	}
+	signalProcs(descendants(p.cmd.Process.Pid), sig)
+	if sig == syscall.SIGINT {
+		return p.cmd.Process.Signal(sig)
+	}
+	return nil
+}
+
+// Running lists the processes of a block that is still running: under
+// the shell, or the shell itself when the block is a loop of builtins.
+func (p *Pipe) Running() []Proc {
+	if !p.busy() {
+		return nil
+	}
+	if ps := descendants(p.cmd.Process.Pid); len(ps) > 0 {
+		return ps
+	}
+	return []Proc{{p.cmd.Process.Pid, "bash, the plan's shell"}}
 }
 
 func (p *Pipe) Vars(ctx context.Context, names []string) (map[string]string, error) {

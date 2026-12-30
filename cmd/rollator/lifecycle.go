@@ -237,3 +237,16 @@ func removeScratch(dir string) {
 		os.RemoveAll(dir)
 	}
 }
+
+// closeSession closes the plan's shell. A command that ignored its stop
+// signal may outlive it: rollator doesn't kill it unasked, so it says
+// what is left and how to stop it.
+func closeSession(s shell.Session, stderr io.Writer) {
+	stuck := s.Running()
+	s.Close()
+	for _, p := range stuck {
+		if syscall.Kill(p.PID, 0) == nil {
+			fmt.Fprintf(stderr, "rollator: process %d (%s) is still running; 'kill -9 %d' stops it\n", p.PID, p.Command, p.PID)
+		}
+	}
+}

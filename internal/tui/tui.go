@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"charm.land/bubbles/v2/textinput"
@@ -48,6 +49,11 @@ type model struct {
 	cancel     context.CancelFunc
 	liveDir    string                // the running block's output files
 	liveBlocks []*runner.BlockResult // the running step's finished blocks
+	liveStart  time.Time             // when the running block started
+	liveTime   time.Duration         // and its timeout
+	skew       time.Duration         // added to the running block's age (tests)
+	runLabel   string                // what's running, for the footer
+	stopping   bool                  // ctrl+c sent; waiting for it to stop
 	queue      []*plan.Step          // run-all: what's left
 	quitting   bool                  // running cleanup on the way out
 	signalled  bool                  // got a signal: quit as soon as the shell is free
@@ -81,7 +87,12 @@ type (
 		id  string
 		res *runner.StepResult
 	}
-	blockStartMsg struct{ dir string }
+	blockStartMsg struct {
+		dir     string
+		timeout time.Duration
+	}
+	// adjustMsg changes the model from a test.
+	adjustMsg func(*model)
 	blockDoneMsg  struct {
 		i  int
 		br *runner.BlockResult
@@ -123,6 +134,8 @@ func Run(ctx context.Context, r *runner.Runner, opts runner.Options, times bool)
 }
 
 func newModel(r *runner.Runner, opts runner.Options) *model {
+	// A person is watching: a timeout fails the block but doesn't stop it.
+	opts.KeepRunningPastTimeout = true
 	ti := textinput.New()
 	ti.Placeholder = "notes (enter to save, esc to cancel)"
 	ti.CharLimit = 2000
@@ -160,11 +173,19 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.frame++
 		}
 		if m.running != "" {
+			if !m.stopping && m.liveDir != "" {
+				m.msg = m.runningMsg()
+			}
 			m.refresh()
 		}
 		return m, tick()
+	case adjustMsg:
+		msg(m)
+		m.refresh()
+		return m, nil
 	case blockStartMsg:
 		m.liveDir = msg.dir
+		m.liveStart, m.liveTime = time.Now(), msg.timeout
 		m.followTail = true
 		m.refresh()
 		return m, m.listen()
@@ -270,6 +291,7 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		case "ctrl+c", "esc":
 			m.queue = nil
 			m.cancel()
+			m.stopping = true
 			m.msg = "interrupting…"
 		case "?":
 			m.mode, m.helpTop = modeHelp, 0
@@ -374,6 +396,8 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		m.advance()
 	case "u":
 		m.accept(st)
+	case "K":
+		m.killStuck()
 	case "e":
 		m.moveOn = false
 		if !st.Automated() {
@@ -409,13 +433,11 @@ func (m *model) scroll(k tea.KeyPressMsg) {
 
 func (m *model) run(st *plan.Step) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
-	if st.Kind == plan.KindCleanup {
-		ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
-	}
 	m.cancel = cancel
-	m.running = st.ID
+	m.running, m.stopping = st.ID, false
 	m.liveDir, m.liveBlocks = "", nil
-	m.msg = "running " + st.Title + " · ctrl+c: interrupt · tab: shell"
+	m.runLabel = "running " + st.Title
+	m.msg = m.runLabel + " · ctrl+c: interrupt · tab: shell"
 	for i, s := range m.steps {
 		if s.ID == st.ID {
 			m.sel = i
@@ -423,12 +445,15 @@ func (m *model) run(st *plan.Step) tea.Cmd {
 	}
 	m.refresh()
 	events, r, opts := m.events, m.r, m.opts
+	if st.Kind == plan.KindCleanup {
+		opts.KeepRunningPastTimeout = false // on the way out, nobody waits
+	}
 	return func() tea.Msg {
 		defer cancel()
 		// Execute, not RunStep: the result is recorded in Update, so the
 		// view never reads a result while this goroutine writes it.
 		res := r.Execute(ctx, st, opts, runner.Hooks{
-			BlockStart: func(_ int, d string) { events <- blockStartMsg{d} },
+			BlockStart: func(i int, d string) { events <- blockStartMsg{d, r.BlockTimeout(opts, st.Blocks[i])} },
 			BlockDone:  func(i int, br *runner.BlockResult) { events <- blockDoneMsg{i, br} },
 		})
 		return stepDoneMsg{st.ID, res}
@@ -488,6 +513,10 @@ func (m *model) stepDone(msg stepDoneMsg) tea.Cmd {
 		if !m.quitting {
 			m.queue = nil
 		}
+	}
+	if s := m.stuckMsg(); s != "" {
+		m.msg = s
+		m.queue = nil
 	}
 	m.vp.GotoBottom()
 	if st := m.find(msg.id); st != nil && st.Kind == plan.KindSetup && (msg.res.Status == runner.Failed || msg.res.Status == runner.Errored) {
@@ -979,13 +1008,15 @@ func (m *model) runCommand(st *plan.Step, i int) tea.Cmd {
 	c := cmds[i]
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
-	m.running, m.cmdRunning, m.liveDir, m.cmdRun = st.ID, true, "", nil
-	m.msg = "running one command · ctrl+c: interrupt · tab: shell"
+	m.running, m.cmdRunning, m.liveDir, m.cmdRun, m.stopping = st.ID, true, "", nil, false
+	m.runLabel = "running one command"
+	m.msg = m.runLabel + " · ctrl+c: interrupt · tab: shell"
 	m.refresh()
 	events, r, opts := m.events, m.r, m.opts
+	from := st.Blocks[c.block]
 	return func() tea.Msg {
 		defer cancel()
-		br := r.RunSnippet(ctx, c.Text+"\n", opts, func(d string) { events <- blockStartMsg{d} })
+		br := r.RunSnippet(ctx, from, c.Text+"\n", opts, func(d string) { events <- blockStartMsg{d, r.BlockTimeout(opts, from)} })
 		return cmdDoneMsg{&cmdResult{step: st.ID, block: c.block, cmd: c.Command, br: br}}
 	}
 }
@@ -1002,6 +1033,9 @@ func (m *model) cmdDone(msg cmdDoneMsg) {
 		m.msg = "the command errored: " + msg.res.br.Error
 	} else {
 		m.msg = fmt.Sprintf("ran the selected command (exit %d) · r: run the whole step with its checks", msg.res.br.Exit)
+	}
+	if s := m.stuckMsg(); s != "" {
+		m.msg = s
 	}
 	m.refresh()
 }
@@ -1079,3 +1113,53 @@ type snapshotMsg struct{ reply chan<- string }
 
 // signalMsg says rollator got a signal (see Run).
 type signalMsg struct{}
+
+// runningMsg is the footer while a block runs: what's running, and as its
+// timeout nears, a countdown; past it, that the step will fail.
+func (m *model) runningMsg() string {
+	s := m.runLabel
+	elapsed := time.Since(m.liveStart) + m.skew
+	switch left, show := runner.Countdown(m.liveTime, elapsed); {
+	case elapsed > m.liveTime:
+		s += fmt.Sprintf(" · past its %s timeout: it fails when it ends", m.liveTime)
+	case show:
+		s += fmt.Sprintf(" · times out in %ds", int((left+time.Second-1)/time.Second))
+	}
+	return s + " · ctrl+c: interrupt · tab: shell"
+}
+
+// stuckMsg is the footer while a command that wouldn't stop still runs.
+func (m *model) stuckMsg() string {
+	ps := m.r.Stuck()
+	if len(ps) == 0 {
+		return ""
+	}
+	var ids []string
+	for _, p := range ps {
+		ids = append(ids, fmt.Sprint(p.PID))
+	}
+	what := fmt.Sprintf("process %d (%s)", ps[0].PID, ps[0].Command)
+	if len(ps) > 1 {
+		what = fmt.Sprintf("%d processes (%s, …)", len(ps), ps[0].Command)
+	}
+	return fmt.Sprintf("%s still running · K: kill -9 %s · tab: shell", what, strings.Join(ids, " "))
+}
+
+// killStuck sends SIGKILL to the command that wouldn't stop: the person
+// asked for it with K.
+func (m *model) killStuck() {
+	ps := m.r.Stuck()
+	if len(ps) == 0 {
+		m.msg = "nothing is stuck"
+		return
+	}
+	var ids []string
+	for _, p := range ps {
+		ids = append(ids, fmt.Sprint(p.PID))
+	}
+	if err := m.r.Shell.Signal(syscall.SIGKILL); err != nil {
+		m.msg = "kill -9: " + err.Error()
+		return
+	}
+	m.msg = "sent kill -9 to " + strings.Join(ids, " ")
+}

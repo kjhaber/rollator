@@ -3,6 +3,8 @@
 // fences check the command before them.
 package plan
 
+import "time"
+
 // Kind says where a step sits in a run.
 type Kind int
 
@@ -53,6 +55,10 @@ type Block struct {
 	EndLine int // 1-based line of the closing fence
 	Expect  *Expect
 	Asserts []string // one assertion per line, unparsed
+
+	Timeout   time.Duration // {timeout=…}; zero means the plan's
+	Signal    string        // {signal=…}: what stops it, INT (Ctrl-C) when empty; TERM, KILL, HUP or QUIT
+	Interrupt time.Duration // {interrupt=…}: send Signal after this long, as a person would
 }
 
 // Expect is an expected-output snapshot.

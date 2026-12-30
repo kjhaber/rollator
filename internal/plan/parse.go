@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -40,6 +42,11 @@ func Parse(path string, src []byte) (*Plan, error) {
 			return nil, fmt.Errorf("%s: frontmatter: %w", path, err)
 		}
 		p.Meta = fm.Rollator
+		if t := p.Meta.Timeout; t != "" {
+			if d, err := time.ParseDuration(t); err != nil || d <= 0 {
+				return nil, fmt.Errorf("%s: frontmatter: timeout %q: want a duration such as 30s or 2m (never unlimited)", path, t)
+			}
+		}
 		i = end + 1
 	}
 
@@ -96,6 +103,9 @@ func Parse(path string, src []byte) (*Plan, error) {
 			switch {
 			case cur != nil && shellLangs[lang]:
 				lastBlock = &Block{Lang: lang, Attrs: attrs, Code: code, Line: lineNo, EndLine: j + 1}
+				if err := stopAttrs(lastBlock); err != nil {
+					return nil, fmt.Errorf("%s:%d: %w", path, lineNo, err)
+				}
 				cur.Blocks = append(cur.Blocks, lastBlock)
 				if len(cur.Blocks) == 1 && attrs["name"] != "" {
 					cur.Name = attrs["name"]
@@ -294,6 +304,34 @@ func (p *Plan) Find(ref string) *Step {
 				return s
 			}
 		}
+	}
+	return nil
+}
+
+var signals = []string{"INT", "TERM", "KILL", "HUP", "QUIT"}
+
+// stopAttrs reads a block's timeout, signal and interrupt attributes.
+func stopAttrs(b *Block) error {
+	for _, a := range []struct {
+		name string
+		to   *time.Duration
+	}{{"timeout", &b.Timeout}, {"interrupt", &b.Interrupt}} {
+		v, ok := b.Attrs[a.name]
+		if !ok {
+			continue
+		}
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("%s=%q: want a duration such as 30s or 2m", a.name, v)
+		}
+		*a.to = d
+	}
+	if v, ok := b.Attrs["signal"]; ok {
+		s := strings.TrimPrefix(strings.ToUpper(v), "SIG")
+		if !slices.Contains(signals, s) {
+			return fmt.Errorf("signal=%q: want one of %s", v, strings.Join(signals, ", "))
+		}
+		b.Signal = s
 	}
 	return nil
 }

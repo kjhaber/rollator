@@ -7,7 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -172,5 +175,43 @@ func TestIncludeUnknownStep(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), `no step matches --include "nope"`) {
 		t.Errorf("stderr: %s", errOut.String())
+	}
+}
+
+// A command that ignores its stop signal: the run says which process is
+// left and how to kill it, at the step and again at the end.
+func TestRunReportsAStuckCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "p.md")
+	os.WriteFile(path, []byte("# x\n\n## Stubborn\n\n```sh {timeout=500ms}\n(trap '' INT; exec sleep 35)\n```\n"), 0o644)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"run", path}, &out, &errOut); code != 1 {
+		t.Fatalf("exit %d\n%s%s", code, out.String(), errOut.String())
+	}
+	m := regexp.MustCompile(`kill -9 (\d+)`).FindStringSubmatch(out.String())
+	if m == nil {
+		t.Fatalf("no kill -9 in the output:\n%s", out.String())
+	}
+	pid, _ := strconv.Atoi(m[1])
+	defer syscall.Kill(pid, syscall.SIGKILL)
+	if !strings.Contains(out.String(), "Command '(trap '' INT; exec sleep 35)' timed out after 500ms. Sending SIGINT (ctrl-c) failed to stop the process (id "+m[1]+")") {
+		t.Errorf("step output:\n%s", out.String())
+	}
+	if want := "rollator: process " + m[1] + " (sleep 35) is still running; 'kill -9 " + m[1] + "' stops it"; !strings.Contains(errOut.String(), want) {
+		t.Errorf("stderr lacks %q:\n%s", want, errOut.String())
+	}
+}
+
+func TestProgressLine(t *testing.T) {
+	for _, c := range []struct {
+		timeout, elapsed time.Duration
+		want             string
+	}{
+		{15 * time.Second, 3 * time.Second, "  …  1. Waits"},
+		{15 * time.Second, 10500 * time.Millisecond, "  …  1. Waits · times out in 5s"},
+		{2 * time.Second, 1 * time.Second, "  …  1. Waits"},
+	} {
+		if got := progressLine("1. Waits", c.timeout, c.elapsed); got != c.want {
+			t.Errorf("%s/%s: %q, want %q", c.elapsed, c.timeout, got, c.want)
+		}
 	}
 }

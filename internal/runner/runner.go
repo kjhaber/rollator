@@ -4,11 +4,13 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/kjhaber/rollator/internal/check"
@@ -37,7 +39,12 @@ func (s Status) Done() bool { return s == Passed || s == Failed || s == Errored 
 type Options struct {
 	Strict  bool          // unchecked and manual steps fail the run
 	Include []string      // step ids to run despite excludeFromRunAll
-	Timeout time.Duration // per block; overrides the plan's
+	Timeout time.Duration // per block, unless it sets its own; overrides the plan's
+
+	// KeepRunningPastTimeout is for the stepper, where a person watches: a
+	// block that outlasts its timeout is failed but not stopped. Otherwise
+	// (rollator run) the timeout stops it with its signal.
+	KeepRunningPastTimeout bool
 }
 
 // Runner runs one plan in one shell session.
@@ -47,8 +54,9 @@ type Runner struct {
 	Results map[string]*StepResult
 
 	// Optional: follow RunAll as it goes.
-	OnStepStart func(*plan.Step)
-	OnStepDone  func(*StepResult)
+	OnStepStart  func(*plan.Step)
+	OnStepDone   func(*StepResult)
+	OnBlockStart func(st *plan.Step, i int, timeout time.Duration) // in RunAll and RunCleanup
 
 	// Optional: Checkpoint runs after each step (but cleanup) that ran
 	// commands, even an interrupted one, with a live context: it saves the
@@ -154,23 +162,37 @@ func (r *Runner) Execute(ctx context.Context, st *plan.Step, o Options, h Hooks)
 	return res
 }
 
-// RunSnippet runs code (say, one command picked out of a block) in the
-// session, with redaction but no checks.
-func (r *Runner) RunSnippet(ctx context.Context, code string, o Options, started func(dir string)) *BlockResult {
+// RunSnippet runs code (say, one command picked out of block from, which
+// lends it its timeout, signal and interrupt) in the session, with
+// redaction but no checks. from may be nil.
+func (r *Runner) RunSnippet(ctx context.Context, from *plan.Block, code string, o Options, started func(dir string)) *BlockResult {
 	defer r.checkpoint(ctx)
-	br, _ := r.runCheckedBlock(ctx, &plan.Block{Code: code}, o, started)
+	b := &plan.Block{Code: code}
+	if from != nil {
+		b.Timeout, b.Signal, b.Interrupt = from.Timeout, from.Signal, from.Interrupt
+	}
+	br, _ := r.runCheckedBlock(ctx, b, o, started)
 	br.Checks = nil
 	return br
 }
 
-func (r *Runner) timeout(o Options) time.Duration {
-	if o.Timeout != 0 {
+// DefaultTimeout is a block's timeout when nothing sets one. There's no
+// unlimited: a plan that waits long says so.
+const DefaultTimeout = 15 * time.Second
+
+// BlockTimeout is the block's own {timeout=}, else --timeout, else the
+// plan's, else DefaultTimeout.
+func (r *Runner) BlockTimeout(o Options, b *plan.Block) time.Duration {
+	if b.Timeout > 0 {
+		return b.Timeout
+	}
+	if o.Timeout > 0 {
 		return o.Timeout
 	}
 	if d, err := time.ParseDuration(r.Plan.Meta.Timeout); err == nil && r.Plan.Meta.Timeout != "" {
 		return d
 	}
-	return 5 * time.Minute
+	return DefaultTimeout
 }
 
 // runCheckedBlock runs one block and its checks. It reports whether the
@@ -182,8 +204,19 @@ func (r *Runner) runCheckedBlock(ctx context.Context, b *plan.Block, o Options, 
 		br.Error = err.Error()
 		return br, false
 	}
-	timeout := r.timeout(o)
-	bctx, cancel := context.WithTimeout(ctx, timeout)
+	timeout := r.BlockTimeout(o, b)
+	sig := syscall.SIGINT
+	if b.Signal != "" {
+		sig, _ = shell.ParseSignal(b.Signal)
+	}
+	bctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	if !o.KeepRunningPastTimeout {
+		defer time.AfterFunc(timeout, func() { cancel(errTimedOut) }).Stop()
+	}
+	if b.Interrupt > 0 {
+		defer time.AfterFunc(b.Interrupt, func() { cancel(errInterrupt) }).Stop()
+	}
 	dirCh := make(chan string, 1)
 	go func() {
 		if d, ok := <-dirCh; ok && started != nil {
@@ -191,9 +224,9 @@ func (r *Runner) runCheckedBlock(ctx context.Context, b *plan.Block, o Options, 
 		}
 	}()
 	br.Started = time.Now()
-	sr, err := r.runBlock(bctx, b.Code, dirCh)
+	sr, err := r.Shell.RunBlock(bctx, b.Code, shell.BlockOpts{Started: dirCh, Signal: sig})
 	br.DurationMS = time.Since(br.Started).Milliseconds()
-	cancel()
+	cause := context.Cause(bctx)
 	br.Dir, br.Exit = sr.Dir, sr.Exit
 	if sr.Duration > 0 { // the shell measured it: more exact, and matches its prompt
 		br.Started, br.DurationMS = sr.Started, sr.Duration.Milliseconds()
@@ -202,16 +235,52 @@ func (r *Runner) runCheckedBlock(ctx context.Context, b *plan.Block, o Options, 
 	r.refreshSecrets(ctx)
 	out := check.Output{Stdout: r.Redact(sr.Stdout()), Stderr: r.Redact(sr.Stderr()), Exit: sr.Exit}
 	br.Code, br.Stdout, br.Stderr = r.Redact(b.Code), out.Stdout, out.Stderr
-	if err != nil {
-		if bctx.Err() == context.DeadlineExceeded {
-			err = fmt.Errorf("timed out after %s", timeout)
+	what := fmt.Sprintf("Command '%s'", r.Redact(commandName(b.Code)))
+	ran := time.Duration(br.DurationMS) * time.Millisecond
+	var stuck *shell.StuckError
+	var busy *shell.BusyError
+	accept := []int{0}
+	switch {
+	case errors.As(err, &busy):
+		br.Error = r.Redact(err.Error()) + ". " + nextStep(busy.Procs)
+		return br, false
+	case errors.As(err, &stuck):
+		br.Stuck = stuck.Procs
+		msg := fmt.Sprintf("%s was interrupted. %s", what, stuckMessage(stuck))
+		if cause == errTimedOut {
+			br.TimedOut = true
+			msg = fmt.Sprintf("%s timed out after %s. %s", what, timeout, stuckMessage(stuck))
+			br.Checks = append(br.Checks, check.Result{Check: "timeout " + timeout.String(), Message: r.Redact(msg)})
+			return br, true
 		}
+		br.Error = r.Redact(msg)
+		return br, false
+	case err != nil && cause == errTimedOut:
+		br.TimedOut = true
+		msg := fmt.Sprintf("%s timed out after %s; %s stopped it.", what, timeout, shell.SignalName(sig))
+		br.Checks = append(br.Checks, check.Result{Check: "timeout " + timeout.String(), Message: r.Redact(msg)})
+		return br, true
+	case err != nil && cause == errInterrupt:
+		// The plan stopped it on purpose: its signal's exit status is fine.
+		accept = append(accept, 128+int(sig))
+	case err != nil && o.KeepRunningPastTimeout && ran > timeout:
+		// Stopped by the person after it ran past its timeout: a failure.
+		br.TimedOut = true
+		br.Checks = append(br.Checks, check.Result{Check: "timeout " + timeout.String(),
+			Message: fmt.Sprintf("%s ran %s, past its %s timeout, and was interrupted.", what, ran.Round(100*time.Millisecond), timeout)})
+		return br, true
+	case err != nil:
 		br.Error = r.Redact(err.Error())
 		return br, false
 	}
+	if o.KeepRunningPastTimeout && ran > timeout {
+		br.TimedOut = true
+		br.Checks = append(br.Checks, check.Result{Check: "timeout " + timeout.String(),
+			Message: fmt.Sprintf("%s ran %s, past its %s timeout.", what, ran.Round(100*time.Millisecond), timeout)})
+	}
 
 	if !slices.ContainsFunc(asserts, func(a *check.Assertion) bool { return strings.HasPrefix(a.String(), "exit") }) {
-		br.Checks = append(br.Checks, implicitExit(out))
+		br.Checks = append(br.Checks, implicitExit(out, accept...))
 	}
 	hasChecks := false
 	if b.Expect != nil {
@@ -236,21 +305,14 @@ func (r *Runner) runCheckedBlock(ctx context.Context, b *plan.Block, o Options, 
 	return br, hasChecks
 }
 
-func (r *Runner) runBlock(ctx context.Context, code string, dirCh chan<- string) (shell.Result, error) {
-	// The session makes the block's dir when Run starts; tell the UI
-	// as soon as it exists.
-	type started interface {
-		RunNotify(ctx context.Context, code string, dir chan<- string) (shell.Result, error)
+func implicitExit(o check.Output, accept ...int) check.Result {
+	if len(accept) == 0 {
+		accept = []int{0}
 	}
-	if s, ok := r.Shell.(started); ok {
-		return s.RunNotify(ctx, code, dirCh)
+	c := check.Result{Check: "exit 0 (implicit)", Pass: slices.Contains(accept, o.Exit)}
+	if len(accept) > 1 {
+		c.Check = fmt.Sprintf("exit 0 or %d, from the plan's interrupt (implicit)", accept[1])
 	}
-	defer close(dirCh)
-	return r.Shell.Run(ctx, code)
-}
-
-func implicitExit(o check.Output) check.Result {
-	c := check.Result{Check: "exit 0 (implicit)", Pass: o.Exit == 0}
 	if !c.Pass {
 		c.Message = fmt.Sprintf("exit code was %d", o.Exit)
 	}
@@ -304,10 +366,12 @@ func (r *Runner) RunAll(ctx context.Context, o Options) *Report {
 			r.Skip(st.ID, "setup failed")
 		case ctx.Err() != nil:
 			r.Skip(st.ID, "run interrupted")
+		case len(r.Shell.Running()) > 0:
+			r.Skip(st.ID, "the shell is still running a command that wouldn't stop")
 		case st.ExcludeFromRunAll && !r.included(st, o):
 			r.Skip(st.ID, "excludeFromRunAll")
 		default:
-			res := r.RunStep(ctx, st, o, Hooks{})
+			res := r.RunStep(ctx, st, o, r.allHooks(st, o))
 			if st.Kind == plan.KindSetup && (res.Status == Failed || res.Status == Errored) {
 				setupFailed = true
 			}
@@ -397,8 +461,12 @@ func (r *Runner) RunCleanup(ctx context.Context, o Options) []*StepResult {
 		if !pending {
 			continue
 		}
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-		if !r.Shell.Alive() && r.Revive != nil {
+		// Cleanup runs even after a Ctrl-C, with each block's own timeout
+		// stopping it: nobody waits on it.
+		cctx := context.WithoutCancel(ctx)
+		co := o
+		co.KeepRunningPastTimeout = false
+		if (!r.Shell.Alive() || len(r.Shell.Running()) > 0) && r.Revive != nil {
 			if s, err := r.Revive(cctx); err == nil {
 				r.Shell = s
 			}
@@ -406,8 +474,7 @@ func (r *Runner) RunCleanup(ctx context.Context, o Options) []*StepResult {
 		if r.OnStepStart != nil {
 			r.OnStepStart(st)
 		}
-		res := r.RunStep(cctx, st, o, Hooks{})
-		cancel()
+		res := r.RunStep(cctx, st, co, r.allHooks(st, co))
 		if r.OnStepDone != nil {
 			r.OnStepDone(res)
 		}
@@ -424,4 +491,68 @@ func (r *Runner) included(st *plan.Step, o Options) bool {
 		}
 	}
 	return false
+}
+
+var (
+	errTimedOut  = errors.New("timed out")
+	errInterrupt = errors.New("the plan's interrupt")
+)
+
+// commandName is how a message names a block: its first line, shortened.
+func commandName(code string) string {
+	l, _, more := strings.Cut(strings.TrimSpace(code), "\n")
+	if r := []rune(l); len(r) > 60 {
+		l, more = string(r[:57]), true
+	}
+	if more {
+		l += "…"
+	}
+	return l
+}
+
+// stuckMessage says what didn't stop and what to do about it.
+func stuckMessage(e *shell.StuckError) string {
+	return fmt.Sprintf("Sending %s failed to stop the %s. %s", shell.SignalName(e.Signal), procIDs(e.Procs), nextStep(e.Procs))
+}
+
+func procIDs(ps []shell.Proc) string {
+	ids := pidList(ps, ", ")
+	if len(ps) == 1 {
+		return "process (id " + ids + ")"
+	}
+	return "processes (ids " + ids + ")"
+}
+
+func pidList(ps []shell.Proc, sep string) string {
+	var s []string
+	for _, p := range ps {
+		s = append(s, fmt.Sprint(p.PID))
+	}
+	return strings.Join(s, sep)
+}
+
+func nextStep(ps []shell.Proc) string {
+	return fmt.Sprintf("Recommended next step: kill %s with 'kill -9 %s'.", map[bool]string{true: "process", false: "processes"}[len(ps) == 1], pidList(ps, " "))
+}
+
+// Stuck lists the processes of a command that wouldn't stop and still
+// runs, keeping the shell busy.
+func (r *Runner) Stuck() []shell.Proc { return r.Shell.Running() }
+
+// Countdown says whether to show a running block's "times out in" and
+// how long is left. It shows for timeouts of 10s or more, once the larger
+// of 5s and a quarter of the timeout is left; past the timeout, 0 is left.
+func Countdown(timeout, elapsed time.Duration) (left time.Duration, show bool) {
+	if timeout < 10*time.Second {
+		return 0, false
+	}
+	left = max(timeout-elapsed, 0)
+	return left, left <= max(5*time.Second, timeout/4)
+}
+
+func (r *Runner) allHooks(st *plan.Step, o Options) Hooks {
+	if r.OnBlockStart == nil {
+		return Hooks{}
+	}
+	return Hooks{BlockStart: func(i int, _ string) { r.OnBlockStart(st, i, r.BlockTimeout(o, st.Blocks[i])) }}
 }

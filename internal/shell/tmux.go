@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -21,6 +22,10 @@ type Tmux struct {
 	blocks
 	Pane string // tmux pane id, e.g. %12
 	mu   sync.Mutex
+
+	curMu sync.Mutex
+	cur   string // dir of the block the pane is running, until it ends
+	pid   int    // the pane's shell
 }
 
 // rc sets up the pane's shell. The typed line for block N is
@@ -67,6 +72,7 @@ __rollator_prompt() {
   fi
   __R_START=
   __R_INFO=
+  [ -n "$__RD" ] && : >"$__RD/prompt"
   [ "$__RT" = 1 ] && [ -n "$__R_LAST" ] && __R_INFO="   $__R_LAST"
 }
 PROMPT_COMMAND=__rollator_prompt
@@ -139,20 +145,23 @@ func (t *Tmux) send(keys ...string) error {
 }
 
 func (t *Tmux) Run(ctx context.Context, code string) (Result, error) {
-	return t.RunNotify(ctx, code, nil)
+	return t.run(ctx, code, BlockOpts{}, false)
 }
 
-// RunNotify is Run, sending the block's dir on started (then closing it)
-// as soon as the block's files exist.
-func (t *Tmux) RunNotify(ctx context.Context, code string, started chan<- string) (Result, error) {
-	return t.run(ctx, code, started, false)
+// RunBlock: see Session.
+func (t *Tmux) RunBlock(ctx context.Context, code string, o BlockOpts) (Result, error) {
+	return t.run(ctx, code, o, false)
 }
 
-func (t *Tmux) run(ctx context.Context, code string, started chan<- string, quiet bool) (Result, error) {
+func (t *Tmux) run(ctx context.Context, code string, o BlockOpts, quiet bool) (Result, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.busy() {
+		notify(o.Started, "")
+		return Result{}, &BusyError{Procs: t.Running()}
+	}
 	dir, err := t.next(code)
-	notify(started, dir)
+	notify(o.Started, dir)
 	if err != nil {
 		return Result{}, err
 	}
@@ -161,7 +170,7 @@ func (t *Tmux) run(ctx context.Context, code string, started chan<- string, quie
 		return r, errors.New("shell exited")
 	}
 	// A leading space keeps the line out of history.
-	rest := `; source "$__RD/cmd.sh" </dev/null > >(tee "$__RD/stdout"; : >"$__RD/out.done") 2> >(tee "$__RD/stderr" >&2; : >"$__RD/err.done"); __rx $?`
+	rest := `; source "$__RD/cmd.sh" </dev/null > >(trap '' INT; tee "$__RD/stdout"; : >"$__RD/out.done") 2> >(trap '' INT; tee "$__RD/stderr" >&2; : >"$__RD/err.done"); __rx $?`
 	if quiet {
 		rest = ` q; source "$__RD/cmd.sh" </dev/null >"$__RD/stdout" 2>"$__RD/stderr"; __rx $?`
 	}
@@ -173,20 +182,26 @@ func (t *Tmux) run(ctx context.Context, code string, started chan<- string, quie
 	if err := t.send("-l", line); err != nil {
 		return r, err
 	}
+	t.curMu.Lock()
+	t.cur = dir
+	t.curMu.Unlock()
 	if err := t.send("Enter"); err != nil {
 		return r, err
 	}
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
-	var interruptedAt time.Time
+	var stoppedAt time.Time
 	for range tick.C {
-		if n, ok := readExit(dir); ok {
+		if n, ok := blockEnded(dir); ok {
+			t.curMu.Lock()
+			t.cur = ""
+			t.curMu.Unlock()
 			r.Exit = n
 			if !quiet {
 				waitTees(dir)
 			}
 			r.Started, r.Duration = readTiming(dir)
-			if !interruptedAt.IsZero() {
+			if !stoppedAt.IsZero() {
 				return r, ctx.Err()
 			}
 			return r, nil
@@ -194,24 +209,104 @@ func (t *Tmux) run(ctx context.Context, code string, started chan<- string, quie
 		if !t.alive() {
 			return r, errors.New("shell exited during the block (did it call `exit`?)")
 		}
-		if ctx.Err() != nil {
-			switch {
-			case interruptedAt.IsZero():
-				interruptedAt = time.Now()
-				t.send("C-c")
-			case time.Since(interruptedAt) > 2*time.Second:
-				// An interactive shell drops the rest of the line on ^C,
-				// so the exit file may never come.
-				r.Exit = 130
-				return r, ctx.Err()
-			}
+		switch {
+		case ctx.Err() == nil:
+		case stoppedAt.IsZero():
+			stoppedAt = time.Now()
+			t.Signal(o.signal())
+		case time.Since(stoppedAt) > Grace:
+			return r, &StuckError{Signal: o.signal(), Procs: t.Running()}
 		}
 	}
 	return r, nil
 }
 
+// blockEnded reports a block's exit status once it has ended. Ctrl-C makes
+// an interactive shell drop the rest of the typed line, __rx included, so
+// a prompt with no exit file means it was interrupted: 130.
+func blockEnded(dir string) (int, bool) {
+	if n, ok := readExit(dir); ok {
+		return n, true
+	}
+	if _, err := os.Stat(filepath.Join(dir, "prompt")); err == nil {
+		if n, ok := readExit(dir); ok { // it may have just landed
+			return n, true
+		}
+		return 130, true
+	}
+	return 0, false
+}
+
+func (t *Tmux) busy() bool {
+	t.curMu.Lock()
+	dir := t.cur
+	t.curMu.Unlock()
+	if dir == "" {
+		return false
+	}
+	if _, ok := blockEnded(dir); ok || !t.alive() {
+		t.curMu.Lock()
+		t.cur = ""
+		t.curMu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (t *Tmux) shellPID() int {
+	if t.pid == 0 {
+		out, _ := exec.Command("tmux", "display-message", "-p", "-t", t.Pane, "#{pane_pid}").Output()
+		t.pid, _ = strconv.Atoi(strings.TrimSpace(string(out)))
+	}
+	return t.pid
+}
+
+// foreground lists the processes in the pane's foreground job: the
+// block's command, without the shell and its tees.
+func (t *Tmux) foreground() []Proc {
+	sh := t.shellPID()
+	out, _ := exec.Command("ps", "-o", "tpgid=", "-p", strconv.Itoa(sh)).Output()
+	fg, _ := strconv.Atoi(strings.TrimSpace(string(out)))
+	if fg <= 0 || fg == sh {
+		return nil
+	}
+	var ps []Proc
+	for _, p := range processes() {
+		if p.pgid == fg {
+			ps = append(ps, Proc{p.pid, p.cmd})
+		}
+	}
+	return ps
+}
+
+// Signal sends sig to the running block. SIGINT is typed, as Ctrl-C, so
+// the pane shows ^C and the shell stops the whole line; other signals go
+// to the block's foreground job.
+func (t *Tmux) Signal(sig syscall.Signal) error {
+	if !t.busy() {
+		return nil
+	}
+	if sig == syscall.SIGINT {
+		return t.send("C-c")
+	}
+	signalProcs(t.foreground(), sig)
+	return nil
+}
+
+// Running lists the processes of a block still running: its foreground
+// job, or the pane's shell itself when the block is a loop of builtins.
+func (t *Tmux) Running() []Proc {
+	if !t.busy() {
+		return nil
+	}
+	if ps := t.foreground(); len(ps) > 0 {
+		return ps
+	}
+	return []Proc{{t.shellPID(), "bash, the shell pane"}}
+}
+
 func (t *Tmux) Vars(ctx context.Context, names []string) (map[string]string, error) {
-	r, err := t.run(ctx, varsCode(names), nil, true)
+	r, err := t.run(ctx, varsCode(names), BlockOpts{}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +366,7 @@ func (t *Tmux) SetTimes(ctx context.Context, on bool) error {
 	if on {
 		v = "1"
 	}
-	_, err := t.run(ctx, "__RT="+v+"\n", nil, true)
+	_, err := t.run(ctx, "__RT="+v+"\n", BlockOpts{}, true)
 	return err
 }
 
@@ -318,7 +413,7 @@ var (
 )
 
 func (t *Tmux) Snapshot(ctx context.Context, exclude []string) ([]byte, error) {
-	r, err := t.run(ctx, snapshotCode(exclude), nil, true)
+	r, err := t.run(ctx, snapshotCode(exclude), BlockOpts{}, true)
 	if err != nil {
 		return nil, err
 	}

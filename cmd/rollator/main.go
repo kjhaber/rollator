@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kjhaber/rollator/internal/plan"
@@ -58,7 +59,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var (
 		dir      = fs.String("C", "", "run commands from `dir` (default: the current directory)")
 		strict   = fs.Bool("strict", false, "fail the run if any step is unchecked or manual")
-		timeout  = fs.Duration("timeout", 0, "per-block timeout (default: the plan's, else 5m)")
+		timeout  = fs.Duration("timeout", 0, "timeout for blocks that don't set {timeout=} (default: the plan's, else 15s)")
 		jsonOut  = fs.String("report-json", "", "write a JSON report to `file`")
 		junitOut = fs.String("report-junit", "", "write a JUnit XML report to `file`")
 		noTmux   = fs.Bool("no-tmux", false, "step: run the shell hidden, even inside tmux")
@@ -142,7 +143,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "rollator:", err)
 			return 2
 		}
-		defer sess.Close()
+		defer closeSession(sess, stderr)
 		r := runner.New(p, sess)
 		record(r, rec, workdir, scratch)
 		rep = runAll(ctx, r, opts, stdout)
@@ -175,7 +176,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 			sess = pp
 		}
-		defer sess.Close()
+		defer closeSession(sess, stderr)
 		r := runner.New(p, sess)
 		record(r, rec, workdir, scratch)
 		start := time.Now()
@@ -240,16 +241,50 @@ func list(p *plan.Plan, w io.Writer) {
 }
 
 func runAll(ctx context.Context, r *runner.Runner, o runner.Options, w io.Writer) *runner.Report {
+	var (
+		mu      sync.Mutex
+		title   string
+		started time.Time
+		limit   time.Duration
+	)
 	if tty {
-		r.OnStepStart = func(st *plan.Step) { fmt.Fprintf(w, "  …  %s", st.Title) }
+		r.OnStepStart = func(st *plan.Step) {
+			mu.Lock()
+			defer mu.Unlock()
+			title, started, limit = st.Title, time.Now(), 0
+			fmt.Fprint(w, progressLine(title, 0, 0))
+		}
+		r.OnBlockStart = func(st *plan.Step, i int, timeout time.Duration) {
+			mu.Lock()
+			defer mu.Unlock()
+			started, limit = time.Now(), timeout
+		}
+		// The line counts down as a block nears its timeout.
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		go func() {
+			for range tick.C {
+				mu.Lock()
+				if title != "" {
+					fmt.Fprint(w, "\r\033[K"+progressLine(title, limit, time.Since(started)))
+				}
+				mu.Unlock()
+			}
+		}()
 	}
 	r.OnStepDone = func(res *runner.StepResult) {
+		mu.Lock()
+		defer mu.Unlock()
 		if tty {
 			fmt.Fprint(w, "\r\033[K")
 		}
+		title = ""
 		printStep(w, res)
 	}
 	rep := r.RunAll(ctx, o)
+	mu.Lock()
+	title = ""
+	mu.Unlock()
 	printSummary(rep, w)
 	return rep
 }
@@ -341,4 +376,14 @@ func (p plainWriter) Write(b []byte) (int, error) {
 		return 0, err
 	}
 	return len(b), nil
+}
+
+// progressLine is run's line for the step in progress, with a countdown
+// once its block nears its timeout.
+func progressLine(title string, timeout, elapsed time.Duration) string {
+	s := "  …  " + title
+	if left, show := runner.Countdown(timeout, elapsed); show && timeout > 0 {
+		s += fmt.Sprintf(" · times out in %ds", int((left+time.Second-1)/time.Second))
+	}
+	return s
 }

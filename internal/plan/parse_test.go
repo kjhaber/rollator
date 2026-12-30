@@ -3,6 +3,7 @@ package plan
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 const sample = "---\n" +
@@ -215,6 +216,42 @@ func TestStepIDs(t *testing.T) {
 	for _, ref := range []string{"nope", "8", ""} {
 		if s := p.Find(ref); s != nil {
 			t.Errorf("Find(%q) = %s, want none", ref, s.ID)
+		}
+	}
+}
+
+// Blocks may set their own timeout, the signal that stops them, and an
+// interrupt: a Ctrl-C the plan sends itself after a while.
+func TestBlockStopAttributes(t *testing.T) {
+	src := "# T\n\n## Serve\n\n```sh {timeout=2m signal=kill}\nserve\n```\n\n```sh {interrupt=3s}\ntail -f log\n```\n"
+	p, err := Parse("t.md", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b0, b1 := p.Steps[0].Blocks[0], p.Steps[0].Blocks[1]
+	if b0.Timeout != 2*time.Minute || b0.Signal != "KILL" || b0.Interrupt != 0 {
+		t.Errorf("block 0: %v %q %v", b0.Timeout, b0.Signal, b0.Interrupt)
+	}
+	if b1.Timeout != 0 || b1.Signal != "" || b1.Interrupt != 3*time.Second {
+		t.Errorf("block 1: %v %q %v", b1.Timeout, b1.Signal, b1.Interrupt)
+	}
+
+	for _, bad := range []struct{ src, says string }{
+		{"```sh {timeout=soon}\nx\n```", "t.md:5: timeout"},
+		{"```sh {timeout=0s}\nx\n```", "t.md:5: timeout"},
+		{"```sh {interrupt=-1s}\nx\n```", "t.md:5: interrupt"},
+		{"```sh {signal=STOP}\nx\n```", "t.md:5: signal"},
+	} {
+		_, err := Parse("t.md", []byte("# T\n\n## S\n\n"+bad.src+"\n"))
+		if err == nil || !strings.Contains(err.Error(), bad.says) {
+			t.Errorf("%s: err = %v", bad.src, err)
+		}
+	}
+	// The plan's own timeout must be a real, finite duration too.
+	for _, tm := range []string{"forever", "0", "-5s"} {
+		_, err := Parse("t.md", []byte("---\nrollator:\n  timeout: "+tm+"\n---\n# T\n"))
+		if err == nil || !strings.Contains(err.Error(), "timeout") {
+			t.Errorf("frontmatter timeout %s: err = %v", tm, err)
 		}
 	}
 }
