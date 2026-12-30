@@ -110,50 +110,56 @@ func (m *model) renderAbout() string {
 	return strings.Join(lines, "\n") + "\n" + strings.Repeat("─", m.w) + "\n" + dim.Render(trunc("?: help · esc: back", m.w))
 }
 
-// The walker: an old man, a bit stooped, behind his rollator (handle,
-// back post, slanted front strut, seat, two wheels), heading right. The
-// top is the same in every frame; the legs take turns.
+// The walker: an old man in a flat cap, stooped, head pushed forward,
+// reaching down to the handles of his rollator (post, front strut, seat,
+// two wheels), heading right. His legs take turns and the wheels turn.
 var (
-	walkerTop = []string{
-		`    .-.`,
-		`    (")_________,`,
-		`    /|\         |\`,
-		`   / | \        | \`,
-	}
-	walkerBottom = []string{
-		`                |==\`,
-		`                o   o`,
+	walkerArt = []string{
+		`         ▄▄`,
+		`        (◦›`,
+		`      ╭─╯`,
+		`     ╱│╲`,
+		`    ╱ │ ╲▁▁▁╷`,
+		`      │     │╲`,
+		`            ├─┤`,
+		`            W  W`,
 	}
 	walkerLegs = [][2]string{
-		{`     / \`, `    /   \`},
-		{`     |\`, `     | \`},
-		{`     ||`, `     ||`},
-		{`     /|`, `    / |`},
+		{`     ╱ ╲`, `    ╱   ╲`},
+		{`      │╲`, `      │ ╲`},
+		{`      ││`, `      ││`},
+		{`     ╱│`, `    ╱ │`},
 	}
-	walkerWidth = 21
+	walkerWheel = []rune("◐◓◑◒") // clockwise, rolling right
+	walkerWidth = 17
 )
 
 // walker is frame f of the About screen's animation, each line at most
 // width wide: the old man and his rollator crossing the screen, a column
-// a frame, legs stepping as he goes, with the floor under him.
+// a frame, legs stepping and wheels turning as he goes, with the floor
+// under him.
 func walker(f, width int) []string {
 	if width <= 0 {
 		return nil
 	}
 	legs := walkerLegs[f%len(walkerLegs)]
-	art := append(append([]string{}, walkerTop...), overlay(walkerBottom[0], legs[0]), overlay(walkerBottom[1], legs[1]))
+	wheel := string(walkerWheel[f%len(walkerWheel)])
+	art := append([]string{}, walkerArt...)
+	n := len(art)
+	art[n-2] = overlay(art[n-2], legs[0])
+	art[n-1] = overlay(strings.ReplaceAll(art[n-1], "W", wheel), legs[1])
 	x := f%(width+walkerWidth) - walkerWidth // enters at the left, leaves at the right
-	out := make([]string, 0, len(art)+1)
+	out := make([]string, 0, n+1)
 	for _, l := range art {
-		row := []byte(strings.Repeat(" ", width))
-		for i := 0; i < len(l); i++ {
-			if c := x + i; c >= 0 && c < width && l[i] != ' ' {
-				row[c] = l[i]
+		row := []rune(strings.Repeat(" ", width))
+		for i, r := range []rune(l) {
+			if c := x + i; c >= 0 && c < width && r != ' ' {
+				row[c] = r
 			}
 		}
 		out = append(out, strings.TrimRight(string(row), " "))
 	}
-	return append(out, strings.Repeat("_", width))
+	return append(out, strings.Repeat("▔", width))
 }
 
 // version is rollator's version: the module version when installed with
@@ -189,11 +195,14 @@ func version() string {
 
 // overlay draws b's non-space characters over a.
 func overlay(a, b string) string {
-	r := []byte(a + strings.Repeat(" ", max(0, len(b)-len(a))))
-	for i := 0; i < len(b); i++ {
-		if b[i] != ' ' {
-			r[i] = b[i]
+	ra, rb := []rune(a), []rune(b)
+	for len(ra) < len(rb) {
+		ra = append(ra, ' ')
+	}
+	for i, r := range rb {
+		if r != ' ' {
+			ra[i] = r
 		}
 	}
-	return string(r)
+	return string(ra)
 }
