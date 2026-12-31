@@ -28,8 +28,9 @@ func TestExamplePlan(t *testing.T) {
 		}
 	}
 	report := filepath.Join(t.TempDir(), "report.json")
+	mdReport := filepath.Join(t.TempDir(), "report.md")
 	var out, errOut bytes.Buffer
-	code := run([]string{"run", "-C", "../..", "--report-json", report, "../../examples/kv-demo.md"}, &out, &errOut)
+	code := run([]string{"run", "-C", "../..", "--report-json", report, "--report-md", mdReport, "../../examples/kv-demo.md"}, &out, &errOut)
 	if code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, out.String(), errOut.String())
 	}
@@ -55,6 +56,16 @@ func TestExamplePlan(t *testing.T) {
 	}
 	if strings.Contains(string(b), "s3cr3t-demo-token") {
 		t.Error("the demo token leaked into the report")
+	}
+	md, err := os.ReadFile(mdReport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(md), "# Demo: kv, a toy key-value store") || !strings.Contains(string(md), "OK") {
+		t.Errorf("Markdown report:\n%s", md)
+	}
+	if strings.Contains(string(md), "s3cr3t-demo-token") {
+		t.Error("the demo token leaked into the Markdown report")
 	}
 
 	// --strict holds unchecked and manual steps against the run.
@@ -160,6 +171,7 @@ func TestDirectoryCommands(t *testing.T) {
 	})
 	t.Run("report", func(t *testing.T) {
 		reject(t, []string{"list", "--report-json", filepath.Join(dir, "r.json"), dir}, "one demo file")
+		reject(t, []string{"list", "--report-md", filepath.Join(dir, "r.md"), dir}, "one demo file")
 	})
 }
 

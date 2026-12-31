@@ -253,6 +253,9 @@ func TestCompletionScripts(t *testing.T) {
 			if !strings.Contains(out.String(), "__complete-steps") {
 				t.Errorf("%s script does not ask rollator for steps:\n%s", shell, out.String())
 			}
+			if !strings.Contains(out.String(), "--report-md") {
+				t.Errorf("%s script does not offer --report-md", shell)
+			}
 			syntaxCheck(t, shell, out.String())
 		})
 	}

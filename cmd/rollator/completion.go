@@ -118,7 +118,7 @@ _rollator() {
   fi
 
   case "$prev" in
-    -C|--timeout|--report-json|--report-junit)
+    -C|--timeout|--report-json|--report-junit|--report-md)
       return 0
       ;;
   esac
@@ -127,8 +127,8 @@ _rollator() {
     local flags
     case "$cmd" in
       exec) flags="--step --help" ;;
-      run) flags="-C --strict --timeout --report-json --report-junit --update --include --help" ;;
-      step) flags="-C --strict --timeout --report-json --report-junit --no-tmux --no-times --include --help" ;;
+      run) flags="-C --strict --timeout --report-json --report-junit --report-md --update --include --help" ;;
+      step) flags="-C --strict --timeout --report-json --report-junit --report-md --no-tmux --no-times --include --help" ;;
       cleanup) flags="-C --strict --timeout --help" ;;
       *) flags="--help --version" ;;
     esac
@@ -209,7 +209,7 @@ _rollator() {
   fi
 
   case $prev in
-    -C|--timeout|--report-json|--report-junit)
+    -C|--timeout|--report-json|--report-junit|--report-md)
       _files
       return
       ;;
@@ -219,8 +219,8 @@ _rollator() {
     local -a flags
     case $cmd in
       exec) flags=(--step --help) ;;
-      run) flags=(-C --strict --timeout --report-json --report-junit --update --include --help) ;;
-      step) flags=(-C --strict --timeout --report-json --report-junit --no-tmux --no-times --include --help) ;;
+      run) flags=(-C --strict --timeout --report-json --report-junit --report-md --update --include --help) ;;
+      step) flags=(-C --strict --timeout --report-json --report-junit --report-md --no-tmux --no-times --include --help) ;;
       cleanup) flags=(-C --strict --timeout --help) ;;
       *) flags=(--help --version) ;;
     esac
@@ -312,6 +312,7 @@ complete -c rollator -n "__fish_seen_subcommand_from step run cleanup" -s C -d "
 complete -c rollator -n "__fish_seen_subcommand_from step run" -l strict -d "Fail if a step is unchecked or manual"
 complete -c rollator -n "__fish_seen_subcommand_from step run" -l timeout -d "Timeout for blocks that do not set one" -r
 complete -c rollator -n "__fish_seen_subcommand_from step run" -l report-json -d "Write a JSON report" -r -F
+complete -c rollator -n "__fish_seen_subcommand_from step run" -l report-md -d "Write a short Markdown report" -r -F
 complete -c rollator -n "__fish_seen_subcommand_from step run" -l report-junit -d "Write a JUnit report" -r -F
 complete -c rollator -n "__fish_seen_subcommand_from step" -l no-tmux -d "Run the shell hidden"
 complete -c rollator -n "__fish_seen_subcommand_from step" -l no-times -d "Start with timestamps hidden"

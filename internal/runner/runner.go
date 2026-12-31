@@ -364,7 +364,7 @@ func (r *Runner) SetVerdict(id string, pass bool, notes string) {
 	} else {
 		res.Status, res.Verdict = Failed, "fail"
 	}
-	res.Notes = notes
+	res.Notes = r.Redact(notes) // notes reach every report
 }
 
 // Skip marks a step skipped.

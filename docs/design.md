@@ -218,7 +218,7 @@ cmd/rollator        CLI: step | run | list | cleanup | exec | completion | brows
 internal/plan       line-based parser of a demo (headings + fences, exact line numbers) and AcceptExpect rewriting
 internal/check      expect snapshots (wildcards, diff) and assert one-liners (gojq)
 internal/shell      Session: one persistent bash per named session; Pipe (headless) and Tmux (visible pane) backends
-internal/runner     step order, checks per block, statuses, redaction, verdicts, JSON/JUnit reports
+internal/runner     step order, checks per block, statuses, redaction, verdicts, JSON/JUnit/Markdown reports
 internal/state      records of runs in progress, for cleaning up after one that was killed
 internal/browser    the browser bridge (HTTP on 127.0.0.1), its client, the userscript it serves actions to, and page files (names for apps, pages and elements)
 internal/tui        Bubble Tea stepper (tests: teatest, golden layout in testdata/)
@@ -324,7 +324,7 @@ A block often holds several commands. `→` moves focus into the step's commands
 
 `rollator step DIR` (and `rollator DIR` on a terminal) lists the `*.md` files directly in that directory. It does not open subdirectories. Each file that parses is a row: its name, title, and step count. A file that does not parse is listed with the error and cannot be opened; a file with no steps cannot be opened either. Enter opens the selected demo in the stepper, in a new shell. `q` there offers that demo's cleanup, exactly as quitting a single demo does, and then returns to the menu. The menu shows each demo's last outcome from this process (OK or FAIL, and how many steps passed, failed, and so on) when something actually ran. `q` on the menu exits. Nothing in the shell carries from one demo to the next.
 
-Run records stay per demo file, so `rollator cleanup FILE` still finishes one that was left, including after the menu process has exited. `rollator list DIR` prints the same catalog. `rollator run DIR` and `rollator cleanup DIR` are rejected: both act on one demo. Running every file in a directory would need its own rules for failures, reports and `--update`, which the menu does not pretend to be. On a terminal that is not interactive (CI, or stdout not a terminal), a bare directory is rejected the same way, with the list command named in the message. `--include`, `--report-json` and `--report-junit` also require one demo file.
+Run records stay per demo file, so `rollator cleanup FILE` still finishes one that was left, including after the menu process has exited. `rollator list DIR` prints the same catalog. `rollator run DIR` and `rollator cleanup DIR` are rejected: both act on one demo. Running every file in a directory would need its own rules for failures, reports and `--update`, which the menu does not pretend to be. On a terminal that is not interactive (CI, or stdout not a terminal), a bare directory is rejected the same way, with the list command named in the message. `--include`, `--report-json`, `--report-junit` and `--report-md` also require one demo file.
 
 ### Timestamps
 
@@ -334,6 +334,9 @@ Each block's output header in the panel ends with its timing, dim: `14:02:31 →
 
 - **JSON** (`--report-json`) is for coding agents. Per step it records status, duration, verdict, notes and errors, and per block the code, start time, duration, exit code, stdout, stderr and each check with its message, all redacted.
 - **JUnit** (`--report-junit`) records the same run in a form other tools already read. Unchecked and manual steps count as skipped.
+- **Markdown** (`--report-md`) is the run short enough to paste into a coding agent's prompt. It opens with the title, the demo's path, OK or FAIL and the counts by status. Each step that counts against the run (failed, errored or left pending, and under `--strict` unchecked and manual too) gets a section with only what it takes to act on it: its id, title and line; the reviewer's `f` notes; and for each block that failed, its line, exit code and code, the failed checks with their messages and diffs, the block's error, any process left running, stderr, stdout when no expect diff already shows it, and its `if-fails` guidance as written. Every other step is one line: id, title and status, and why it was skipped. Long text is cut in the middle, keeping its first and last lines, with a line saying how many were cut (code 10 lines, output 12, check messages 24, and any line past 200 characters). Code fences are longer than any run of backticks in what they hold.
+
+All three are written by `run` and by `step` when the person quits, and hold only redacted text: block code, output, check messages, errors, guidance and the reviewer's notes.
 
 ## What the prototype showed
 
@@ -391,7 +394,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
    - Done: named terminal sessions (`{session=…}`, `{background=true}`): see "Named terminal sessions".
    - Dropped: `{retry=…}`: no automatic retries.
 3. **Agent loop:**
-   - A Markdown report (`--report-md`) that is short enough to paste into a coding agent's prompt.
+   - Done: a Markdown report (`--report-md`) that is short enough to paste into a coding agent's prompt (see "Reports").
    - A skill or format reference that teaches agents to write demos.
    - Converting more real hand-written demos, to see the format against real walkthroughs.
 4. **Browser steps:** done: `browser: true`, `rollator browser` actions through a userscript and a local bridge, and `o` to open what a step printed (see "Browser steps"). Done: page files that name apps, pages and elements (see "Names for pages and elements"). Later, perhaps: asking for the environment in the stepper, and checking a demo's names against its page files before it runs. Next: check the userscript in Chrome and under Violentmonkey (open question 7).

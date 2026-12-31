@@ -83,6 +83,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		timeout  = fs.Duration("timeout", 0, "timeout for blocks that don't set {timeout=} (default: the demo's, else 15s)")
 		jsonOut  = fs.String("report-json", "", "write a JSON report to `file`")
 		junitOut = fs.String("report-junit", "", "write a JUnit XML report to `file`")
+		mdOut    = fs.String("report-md", "", "write a short Markdown report to `file`, to paste into a coding agent's prompt")
 		noTmux   = fs.Bool("no-tmux", false, "step: run the shell hidden, even inside tmux")
 		noTimes  = fs.Bool("no-times", false, "step: start with block timestamps hidden (t toggles them)")
 		update   = fs.Bool("update", false, "run: rewrite the expect blocks that failed with the actual output (like u in the stepper)")
@@ -104,8 +105,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fi.IsDir() {
-		if len(includes) > 0 || *jsonOut != "" || *junitOut != "" {
-			fmt.Fprintln(stderr, "rollator: --include, --report-json and --report-junit apply to one demo file, not a directory")
+		if len(includes) > 0 || *jsonOut != "" || *junitOut != "" || *mdOut != "" {
+			fmt.Fprintln(stderr, "rollator: --include, --report-json, --report-junit and --report-md apply to one demo file, not a directory")
 			return 2
 		}
 		return runDir(mode, path, dirConfig{workdir: *dir, strict: *strict, timeout: *timeout, noTmux: *noTmux, noTimes: *noTimes}, stdout, stderr)
@@ -218,6 +219,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if *junitOut != "" {
 		if err := os.WriteFile(*junitOut, rep.JUnit(), 0o644); err != nil {
+			fmt.Fprintln(stderr, "rollator:", err)
+		}
+	}
+	if *mdOut != "" {
+		if err := os.WriteFile(*mdOut, rep.Markdown(), 0o644); err != nil {
 			fmt.Fprintln(stderr, "rollator:", err)
 		}
 	}

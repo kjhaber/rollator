@@ -19,6 +19,7 @@ bin/rollator step DEMO.md                   # interactive; inside tmux, the shel
 bin/rollator step DEMOS/                    # choose a demo in that directory, then step through it
 bin/rollator list DEMOS/                    # list the *.md demos there (not in subdirectories)
 bin/rollator run --report-json r.json DEMO.md   # headless; exit 1 when a check fails
+bin/rollator run --report-md r.md DEMO.md       # the same run as a short Markdown summary for a coding agent
 bin/rollator run --update DEMO.md            # rewrite the expect blocks that failed with the actual output
 bin/rollator cleanup DEMO.md                # run the cleanup of an earlier run that was killed first
 bin/rollator exec --step setup DEMO.md      # print that step's commands; eval them in this shell
@@ -57,6 +58,8 @@ Status: prototype.
 In the stepper: `enter` runs a step and stays on it so you can read the result, while `n` (or `shift+enter`, in terminals that report it) runs it and moves on to the next step once it passes. `a` keeps going until something needs you. `→` picks single commands (`enter` runs just that one, `n` runs it and picks the next), `r`/`R` run the whole step (staying, or moving on), `c` copies, `o` opens the last URL or file the step printed, and `t` shows or hides timestamps. `p`/`f` record your verdict with notes, `u` accepts the output as the expected snapshot, `tab` jumps to the shell pane for the selected block's session, `K` kills a command that Ctrl-C didn't stop, and `?` opens a Help screen with every key, and `a` there shows About.
 
 Every command has a timeout: 15s unless the block (`{timeout=2m}`), `--timeout` or the demo says otherwise. `rollator run` stops a command at its timeout with Ctrl-C (or the block's `{signal=…}`). If that doesn't stop it, rollator says which process is left and how to kill it, and doesn't kill it itself. The stepper counts down to the timeout and leaves stopping to you. `{interrupt=1s}` presses Ctrl-C for the demo, for commands like `tail -f`. An `if-fails` fence after a command says what to do when it fails, and `if-fails timeout` when it times out. In the stepper, a step's prose and that guidance are rendered as Markdown (bold, code, lists, links), wrapped to the pane; `rollator run` shows the guidance as written. There are no automatic retries: to wait for something, use a command that waits, and its timeout bounds it.
+
+Reports: `--report-json` (every block's code, output and checks), `--report-junit` (for CI tools) and `--report-md` (a short summary to paste into a coding agent's prompt: the counts, then for each failed or errored step its id and line, the failed check and its diff, an excerpt of stderr, the demo's `if-fails` advice and your `f` notes; one line for each other step). `rollator step` writes them when you quit. Values of `redact` variables are masked in all three, and long output is cut to an excerpt that says how much it left out.
 
 Stopping a run never skips its cleanup. Ctrl-C, `kill` and closing the terminal all interrupt the running block and then run the demo's Cleanup (a second signal exits at once). If rollator is killed outright, the next `rollator step` offers to run the old run's cleanup, `rollator run` says so, and `rollator cleanup DEMO.md` runs it.
 
