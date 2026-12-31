@@ -82,6 +82,7 @@ Rules:
 - A command fence may set `timeout=`, `signal=` and `interrupt=`, and an `if-fails` fence may follow it: see "Timeouts, stopping, and what to do next".
 - A command fence may name its terminal with `session=` and leave a command running there with `background=true`: see "Named terminal sessions".
 - `browser: true` under `rollator:` in the frontmatter runs the browser bridge for the demo's run, so its blocks can drive a tab of the person's browser with `rollator browser`: see "Browser steps".
+- `pages:` under `rollator:` lists page files that name the browser's apps, pages and elements, for `rollator browser` actions to use: see "Names for pages and elements".
 
 ### Assertions
 
@@ -176,6 +177,35 @@ rollator browser text '#out'                # also: url, title, html SELECTOR, c
 - **`eval`** runs in the page's own window (`unsafeWindow`), so it sees the page's globals, and prints the result as JSON, awaiting a promise. A page whose Content Security Policy forbids `eval` refuses it.
 - **Limits.** The userscript can't take screenshots or act outside `@match`. For screenshots, call a browser tool such as `playwright-cli` from a block, and `o` in the stepper opens the file it prints.
 
+#### Names for pages and elements
+
+Raw selectors are brittle (a page restructures and every demo that said `#addr1` breaks) and opaque to the person reviewing ("type into `#addr1`"). A **page file** names an app, where it runs, its pages and their elements once, and demos use the names. It is JSON or YAML, checked by rollator and described by [pages.schema.json](pages.schema.json) for editors and CI. It is data on purpose, not a programming language: rollator is not a browser test framework, and data can be checked before anything runs.
+
+```json
+{
+  "id": "GreeterApp",
+  "name": "Greeter",
+  "location": { "dev": "http://127.0.0.1:$LOCAL_PORT/", "prod": "https://greeter.example.com/" },
+  "pages": {
+    "GreeterPage": {
+      "name": "Greeter page",
+      "path": "/",
+      "match": { "title": "Greeter", "url": "/$", "selector": "#f" },
+      "elements": {
+        "Name":   { "type": "input",  "selector": "#name",  "description": "Name box" },
+        "Output": { "jsLocator": "document.getElementById('out')", "description": "Greeting" }
+      }
+    }
+  }
+}
+```
+
+- **Which files.** `pages: [greeter.pages.json]` under `rollator:` (with `browser: true`; without it, a parse error), relative to the demo. They are loaded and checked when the bridge starts, so a bad file stops the run before Setup, naming the file and field (`pages.GreeterPage.elements.Output: needs a selector or a jsLocator`). The shell gets them as absolute paths in `ROLLATOR_PAGES`, joined like `PATH`; a person may also set it themselves. `rollator browser pages [FILE]...` checks files and lists their names, descriptions and locators.
+- **The file.** `id`, page names and element names are identifiers (letters, digits, `_`), so a name has no dots of its own. Unknown fields are errors. An element has a CSS `selector` or a `jsLocator`, never both: JavaScript, run in the page like `eval`, that yields the element, or null (for `count`, a list). `type` is for people. A page's `match` is how the tab recognises it: an exact `title`, a `url` regular expression (checked in the browser, validated with Go's RE2 when loaded: keep to the syntax both share), and a `selector` something on the page matches; every field given must hold. An app's id can't also be a page's name, and two files can't share an id.
+- **Names in actions.** Where an action takes a selector (`click`, `type`, `wait`, `text`, `html`, `count`), it takes `PAGE.ELEMENT`, or `APP.PAGE.ELEMENT` when two apps have a page of that name (the short form is then an error that lists both). An argument whose first part names no app or page is a selector, as before, so `#greet` and `div.note` still work. `rollator browser` resolves the name before it asks the bridge: an unknown page or element is a usage error (exit 2) that lists what there is, and nothing reaches the browser. The tab gets the selector, the JavaScript, the description and the page's match. It checks the match first (`not on Greeter page (GreeterPage): its title is "Login", want "Greeter"`), and failures use the description (`no element matches Name box (GreeterPage.Name: #name)`). `wait PAGE.ELEMENT` waits until the page matches and the element is there, and `wait PAGE` until the page matches.
+- **Locations.** `goto APP` loads the app's location for `$ROLLATOR_ENV`, or its only one, and is an error that lists the environments otherwise. `$VAR` and `${VAR}` expand from the demo's shell (`rollator browser` runs there, so Setup's exports count); an unset one is an error. `goto PAGE` joins the page's `path` to that location. Rollator doesn't prompt for the environment: set `ROLLATOR_ENV` before starting it, or export it in Setup.
+- **The userscript's version.** The userscript says its version (2) on every request. A tab whose userscript predates names would ignore the page check and the `jsLocator`, so the bridge refuses a named action to it and says to reinstall from `rollator browser userscript`; plain selectors still go to it.
+
 `o` opens the last `http(s)` URL, or absolute path of a file that exists, in the selected step's output (the single command's output while it's shown), with `$ROLLATOR_OPEN` if set, else `open` or `xdg-open`. It works on the redacted output, so a secret in a URL never reaches the browser.
 
 The tests run the real userscript in headless Firefox and Chrome, whichever are installed (`ROLLATOR_SKIP_BROWSER` skips them). Headless browsers have no userscript manager, so the test pages load the userscript after a small stand-in for `GM_xmlhttpRequest`, and the e2e suite runs `examples/browser-demo.md` that way through the built binary.
@@ -183,13 +213,13 @@ The tests run the real userscript in headless Firefox and Chrome, whichever are 
 ## Architecture
 
 ```
-cmd/rollator        CLI: step | run | list | cleanup | exec | completion | browser | --version; a directory menu for step and list; flags; signals; text output
+cmd/rollator        CLI: step | run | list | cleanup | exec | completion | browser (and browser pages) | --version; a directory menu for step and list; flags; signals; text output
 internal/plan       line-based parser of a demo (headings + fences, exact line numbers) and AcceptExpect rewriting
 internal/check      expect snapshots (wildcards, diff) and assert one-liners (gojq)
 internal/shell      Session: one persistent bash per named session; Pipe (headless) and Tmux (visible pane) backends
 internal/runner     step order, checks per block, statuses, redaction, verdicts, JSON/JUnit reports
 internal/state      records of runs in progress, for cleaning up after one that was killed
-internal/browser    the browser bridge (HTTP on 127.0.0.1), its client, and the userscript it serves actions to
+internal/browser    the browser bridge (HTTP on 127.0.0.1), its client, the userscript it serves actions to, and page files (names for apps, pages and elements)
 internal/tui        Bubble Tea stepper (tests: teatest, golden layout in testdata/)
 e2e                 the built binary in a private tmux server, driven with real keys
 ```
@@ -329,6 +359,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
 | Prose in the stepper | glamour, on lipgloss v2, cached per step and width | display only; `NO_COLOR` and a failed render keep readable text in the pane |
 | Manual steps | no syntax: a step without commands is manual; one with commands but no checks is unchecked | existing prose demos work as is |
 | Browser steps | `rollator browser` actions in command blocks, done by a userscript in the person's own browser through a bridge rollator runs | WebDriver (Selenium, geckodriver), the Chrome DevTools protocol and Playwright each start or attach to a browser launched for automation: Firefox must be started with `--marionette`, and Chrome 136 and later refuse remote debugging of the default profile. None of them reach the browser the person already has open, and they control the whole browser, where a userscript's `` limits it to the demo's sites. The userscript works in any browser with a userscript manager |
+| Names for browser elements | page files in JSON or YAML, with a JSON Schema; names resolved by `rollator browser`, the page checked by the userscript | data can be checked before a run and by editors; a scripting language (page objects as classes) would make rollator a test framework, which it isn't. Bare `Page.Element` names read better in a demo than a prefix would; a name's first part must be a known app or page, so CSS selectors keep working |
 
 ## Open questions
 
@@ -359,4 +390,4 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
    - A Markdown report (`--report-md`) that is short enough to paste into a coding agent's prompt.
    - A skill or format reference that teaches agents to write demos.
    - Converting more real hand-written demos, to see the format against real walkthroughs.
-4. **Browser steps:** done: `browser: true`, `rollator browser` actions through a userscript and a local bridge, and `o` to open what a step printed (see "Browser steps"). Next: check the userscript in Chrome and under Violentmonkey (open question 7).
+4. **Browser steps:** done: `browser: true`, `rollator browser` actions through a userscript and a local bridge, and `o` to open what a step printed (see "Browser steps"). Done: page files that name apps, pages and elements (see "Names for pages and elements"). Later, perhaps: asking for the environment in the stepper, and checking a demo's names against its page files before it runs. Next: check the userscript in Chrome and under Violentmonkey (open question 7).

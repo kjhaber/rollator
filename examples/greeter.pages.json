@@ -1,0 +1,21 @@
+{
+  "$schema": "../docs/pages.schema.json",
+  "id": "GreeterApp",
+  "name": "Greeter",
+  "description": "The small page browser-demo.md serves from a scratch directory",
+  "location": {
+    "local": "$B/"
+  },
+  "pages": {
+    "GreeterPage": {
+      "name": "Greeter page",
+      "match": { "title": "Greeter" },
+      "elements": {
+        "Name": { "type": "input", "selector": "#name", "description": "Name box" },
+        "Greet": { "type": "button", "selector": "#greet", "description": "Greet button" },
+        "Output": { "type": "text", "jsLocator": "document.getElementById('out')", "description": "Greeting" },
+        "Seen": { "type": "list", "selector": "#seen li", "description": "People greeted so far" }
+      }
+    }
+  }
+}

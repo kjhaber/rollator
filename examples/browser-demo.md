@@ -2,6 +2,7 @@
 rollator:
   timeout: 30s
   browser: true
+  pages: [greeter.pages.json]
 ---
 # Demo: a greeter page, in your own browser
 
@@ -53,10 +54,10 @@ No port in `$T/http.log` means the server didn't start. Is `python3` on the PATH
 
 ## 1. Open the page
 
-With no tab connected yet, `goto` opens the page in your default browser and waits for the userscript to connect from it. After that, actions go to that tab. `o` in the stepper opens the URL this step prints.
+`goto GreeterApp` loads the app's location from `greeter.pages.json`, next to this demo (`$B/`, which Setup set). With no tab connected yet, it opens the page in your default browser and waits for the userscript to connect from it. After that, actions go to that tab. `o` in the stepper opens the URL this step prints.
 
 ```sh {name=open}
-rollator browser goto "$B/" --timeout 25s
+rollator browser goto GreeterApp --timeout 25s
 rollator browser url
 rollator browser title
 rollator browser text h1
@@ -74,12 +75,12 @@ Greeter
 
 ## 2. Greet someone
 
-`type` sets the field as typing would, so the page sees its input events. The click submits the form, and the page answers without loading a new one.
+The actions name elements from `greeter.pages.json` (`GreeterPage.Name`, not `#name`), so the demo reads as what a person would do, and the tab checks that it is on the Greeter page before each one. `rollator browser pages` lists the names. `type` sets the field as typing would, so the page sees its input events. The click submits the form, and the page answers without loading a new one.
 
 ```sh {name=greet}
-rollator browser type '#name' 'Ada'
-rollator browser click '#greet'
-rollator browser text '#out'
+rollator browser type GreeterPage.Name 'Ada'
+rollator browser click GreeterPage.Greet
+rollator browser text GreeterPage.Output
 ```
 
 ```expect
@@ -92,10 +93,10 @@ Two more greetings, then the list's length from the page, and the page's own sta
 
 ```sh {name=list}
 for n in Grace Edsger; do
-  rollator browser type '#name' "$n"
-  rollator browser click '#greet'
+  rollator browser type GreeterPage.Name "$n"
+  rollator browser click GreeterPage.Greet
 done
-rollator browser count '#seen li'
+rollator browser count GreeterPage.Seen
 rollator browser eval 'seen'
 ```
 

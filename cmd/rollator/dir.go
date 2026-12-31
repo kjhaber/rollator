@@ -154,7 +154,7 @@ func stepFile(ctx context.Context, p *plan.Plan, path string, opts runner.Option
 	abs, _ := filepath.Abs(path)
 	orphans(store, p, abs, path, "step", opts, stdout, stderr)
 	if p.Meta.Browser {
-		stop, err := runBridge()
+		stop, err := runBridge(p)
 		if err != nil {
 			fmt.Fprintln(stderr, "rollator:", err)
 			return nil, err

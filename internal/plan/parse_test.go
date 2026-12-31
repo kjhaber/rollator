@@ -355,3 +355,16 @@ func TestFrontmatterBrowser(t *testing.T) {
 		t.Error("browser: sometimes parsed")
 	}
 }
+
+// pages: names page files for the browser's element names; it means
+// nothing without the bridge, so it needs browser: true.
+func TestFrontmatterPages(t *testing.T) {
+	p, err := Parse("t.md", []byte("---\nrollator:\n  browser: true\n  pages: [greeter.pages.json, shop.pages.yaml]\n---\n# T\n"))
+	if err != nil || len(p.Meta.Pages) != 2 || p.Meta.Pages[0] != "greeter.pages.json" {
+		t.Fatalf("pages: Meta = %+v, err = %v", p.Meta, err)
+	}
+	_, err = Parse("t.md", []byte("---\nrollator:\n  pages: [greeter.pages.json]\n---\n# T\n"))
+	if err == nil || !strings.Contains(err.Error(), "browser: true") {
+		t.Errorf("pages without browser: err = %v", err)
+	}
+}

@@ -28,6 +28,7 @@ func Userscript(port int, token string, matches []string) string {
 	return strings.NewReplacer(
 		"\n//@@MATCHES@@", m.String(),
 		"@@PORT@@", strconv.Itoa(port),
+		"@@VERSION@@", strconv.Itoa(UserscriptVersion),
 		"@@TOKEN@@", jsSafe(token),
 	).Replace(userscript)
 }

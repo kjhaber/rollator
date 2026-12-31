@@ -147,7 +147,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// step starts its bridge in stepFile, as a directory menu does for
 	// each demo it opens.
 	if p.Meta.Browser && mode == "run" {
-		stop, err := runBridge()
+		stop, err := runBridge(p)
 		if err != nil {
 			fmt.Fprintln(stderr, "rollator:", err)
 			return 2

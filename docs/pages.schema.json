@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kjhaber/rollator/docs/pages.schema.json",
+  "title": "Rollator page file",
+  "description": "An application, where it runs, and its pages' named elements, for `rollator browser` actions. JSON or YAML.",
+  "type": "object",
+  "required": ["id"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string", "description": "This schema's URL or path, for editors." },
+    "id": { "$ref": "#/$defs/identifier", "description": "The app's name in demos: goto GreeterApp, GreeterApp.GreeterPage.Greet." },
+    "name": { "type": "string", "description": "What to call the app." },
+    "description": { "type": "string" },
+    "location": {
+      "type": "object",
+      "description": "Environment name to base URL. goto APP loads the one $ROLLATOR_ENV names, or the only one. $VAR and ${VAR} expand from the demo's shell; an unset one is an error.",
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "pages": {
+      "type": "object",
+      "description": "Page name to page. Page names may not repeat an app's id.",
+      "propertyNames": { "$ref": "#/$defs/identifier" },
+      "additionalProperties": { "$ref": "#/$defs/page" }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "description": "What to call the page in messages." },
+        "description": { "type": "string" },
+        "path": { "type": "string", "description": "Joined to the app's location by goto PAGE." },
+        "match": { "$ref": "#/$defs/match" },
+        "elements": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/identifier" },
+          "additionalProperties": { "$ref": "#/$defs/element" }
+        }
+      }
+    },
+    "match": {
+      "type": "object",
+      "description": "How to recognise the page. Every field given must hold before an action on one of its elements, and wait PAGE waits until they do.",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string", "description": "The page's title, exactly." },
+        "url": { "type": "string", "format": "regex", "description": "A regular expression the page's URL matches (checked in the browser; keep to syntax JavaScript and RE2 share)." },
+        "selector": { "type": "string", "description": "A CSS selector something on the page matches." }
+      }
+    },
+    "element": {
+      "type": "object",
+      "description": "A named element: a CSS selector, or JavaScript that evaluates to the element (to elements, for count).",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "description": "What it is (input, button, link…), for people reading the file." },
+        "selector": { "type": "string", "minLength": 1, "description": "A CSS selector." },
+        "jsLocator": { "type": "string", "minLength": 1, "description": "JavaScript, evaluated in the page, that yields the element, or null." },
+        "description": { "type": "string", "description": "What to call the element in messages: Greet button." }
+      },
+      "oneOf": [
+        { "required": ["selector"], "not": { "required": ["jsLocator"] } },
+        { "required": ["jsLocator"], "not": { "required": ["selector"] } }
+      ]
+    }
+  }
+}

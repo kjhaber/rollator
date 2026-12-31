@@ -45,6 +45,7 @@ type Bridge struct {
 
 type tab struct {
 	id, load, url string
+	version       int // the userscript's UserscriptVersion; 0 before named elements
 	focusedAt     time.Time
 	seen          time.Time
 	polling       int
@@ -193,7 +194,7 @@ func (b *Bridge) update(in TabInfo) *tab {
 		}
 		t.load = in.Load
 	}
-	t.url, t.seen = in.URL, now
+	t.url, t.seen, t.version = in.URL, now, in.Version
 	if in.Focused {
 		t.focusedAt = now
 	}
@@ -322,7 +323,7 @@ func (b *Bridge) Do(ctx context.Context, req Request) Result {
 
 	b.mu.Lock()
 	b.nextID++
-	a := &action{cmd: Command{ID: b.nextID, Op: req.Op, Args: req.Args, TimeoutMS: req.TimeoutMS}, done: make(chan Result, 1)}
+	a := &action{cmd: Command{ID: b.nextID, Op: req.Op, Args: req.Args, Target: req.Target, TimeoutMS: req.TimeoutMS}, done: make(chan Result, 1)}
 	opened := false
 	var t *tab
 	for {
@@ -362,6 +363,10 @@ func (b *Bridge) Do(ctx context.Context, req Request) Result {
 			return Result{Error: fmt.Sprintf("no browser tab is connected after %s: open a page the userscript runs on (rollator browser userscript prints it, to install in Tampermonkey), or start with rollator browser goto URL", timeout)}
 		}
 		b.mu.Lock()
+	}
+	if req.Target != nil && t.version < UserscriptVersion {
+		b.mu.Unlock()
+		return Result{Error: fmt.Sprintf("%s names %s from a page file, and the userscript in the tab (%s) is too old for names: reinstall it from rollator browser userscript", req.Op, req.Target.Ref, t.url)}
 	}
 	b.cur = t.id
 	t.queued = a

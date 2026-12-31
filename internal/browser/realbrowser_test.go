@@ -213,6 +213,52 @@ func realBrowser(t *testing.T, exe string, args func(profile, url string) []stri
 		t.Errorf("#late = %q", got)
 	}
 
+	// Named elements: the page is checked first, an element can be found
+	// by JS, and failures say what the element is.
+	named := func(timeout time.Duration, op string, tg *Target, a ...string) Result {
+		t.Helper()
+		return b.Do(context.Background(), Request{Op: op, Args: a, Target: tg, TimeoutMS: timeout.Milliseconds()})
+	}
+	homePage := &PageCheck{Ref: "Home", Desc: "Home page", Title: "Fixture home", URL: "/$", Selector: "#greet"}
+	if r := named(5*time.Second, "type", &Target{Ref: "Home.Name", Desc: "Name box", CSS: "#name", Page: homePage}, "#name", "Grace"); !r.OK {
+		t.Fatalf("type Home.Name: %s", r.Error)
+	}
+	ok("click", "#greet")
+	if r := named(5*time.Second, "text", &Target{Ref: "Home.Out", Desc: "Output", JS: "document.getElementById('out')", Page: homePage}, "Home.Out"); !r.OK || r.Value != "hello, Grace" {
+		t.Errorf("text Home.Out by jsLocator = %+v", r)
+	}
+	if r := named(5*time.Second, "count", &Target{Ref: "Home.Items", JS: "document.querySelectorAll('li')"}, "Home.Items"); !r.OK || r.Value != "3" {
+		t.Errorf("count by jsLocator = %+v", r)
+	}
+	if r := named(5*time.Second, "count", &Target{Ref: "Home.Nothing", JS: "null"}, "Home.Nothing"); !r.OK || r.Value != "0" {
+		t.Errorf("count of a null jsLocator = %+v", r)
+	}
+	if r := named(5*time.Second, "click", &Target{Ref: "Home.Buy", Desc: "Buy button", CSS: "#buy", Page: homePage}, "#buy"); r.OK || !strings.Contains(r.Error, "Buy button") || !strings.Contains(r.Error, "Home.Buy") {
+		t.Errorf("click a missing element = %+v, want its description and name", r)
+	}
+	if r := named(5*time.Second, "text", &Target{Ref: "Home.Gone", Desc: "Gone", JS: "document.getElementById('gone')"}, "Home.Gone"); r.OK || !strings.Contains(r.Error, "Gone") {
+		t.Errorf("text of a jsLocator that finds nothing = %+v", r)
+	}
+	for _, c := range []struct {
+		page *PageCheck
+		says string
+	}{
+		{&PageCheck{Ref: "Cart", Desc: "Cart page", Title: "Cart"}, `"Fixture home"`},
+		{&PageCheck{Ref: "Cart", Desc: "Cart page", URL: "/cart$"}, "/cart$"},
+		{&PageCheck{Ref: "Cart", Desc: "Cart page", Selector: "#total"}, "#total"},
+	} {
+		r := named(5*time.Second, "click", &Target{Ref: "Cart.Greet", CSS: "#greet", Page: c.page}, "#greet")
+		if r.OK || !strings.Contains(r.Error, "not on Cart page (Cart)") || !strings.Contains(r.Error, c.says) {
+			t.Errorf("click on the wrong page (%+v) = %+v", c.page, r)
+		}
+	}
+	if r := named(5*time.Second, "wait", &Target{Ref: "Home", Page: homePage}, "Home"); !r.OK {
+		t.Errorf("wait Home = %+v", r)
+	}
+	if r := named(2*time.Second, "wait", &Target{Ref: "Cart", Desc: "Cart page", Page: &PageCheck{Ref: "Cart", Desc: "Cart page", Title: "Cart"}}, "Cart"); r.OK || !strings.Contains(r.Error, "Cart page") {
+		t.Errorf("wait for a page that never comes = %+v", r)
+	}
+
 	// A click that navigates, then the new page.
 	ok("click", "#next")
 	ok("wait", "h2")

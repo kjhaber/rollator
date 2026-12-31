@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kjhaber/rollator/internal/browser"
+	"github.com/kjhaber/rollator/internal/plan"
 	"github.com/kjhaber/rollator/internal/state"
 )
 
@@ -30,6 +31,14 @@ const browserUsageEnd = `
       print the userscript to install in Tampermonkey (or another userscript
       manager); it runs on the pages --match allows (default: localhost and
       127.0.0.1, any port)
+  rollator browser pages [FILE]...
+      list the apps, pages and elements page files name, checking each file
+      (default: the demo's page files, from ROLLATOR_PAGES)
+
+Where an action takes a SELECTOR, it also takes a name from the demo's page
+files ("pages:" under "rollator:"): PAGE.ELEMENT or APP.PAGE.ELEMENT. The tab
+checks it is on that page first. goto also takes APP or PAGE (ROLLATOR_ENV
+picks among the app's locations), and wait takes PAGE.
 
 Actions take --timeout (default 10s) anywhere after the action's name, and -- ends
 options (for JS that starts with -). A failed
@@ -68,6 +77,13 @@ func browserCommand(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	fs.Usage = func() { printBrowserUsage(stderr) }
 
+	if op == "pages" {
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
+		}
+		return pagesCommand(fs.Args(), stdout, stderr)
+	}
+
 	if op == "userscript" {
 		var matches stringList
 		fs.Var(&matches, "match", "a page `pattern` the userscript runs on (repeatable)")
@@ -100,6 +116,20 @@ func browserCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "rollator browser:", err)
 		return 2
 	}
+	// Names from the demo's page files become locators here, so a name
+	// they don't know is an error before anything reaches the browser.
+	var target *browser.Target
+	if files := envPageFiles(); len(files) > 0 {
+		ps, err := browser.LoadPages(files)
+		if err != nil {
+			fmt.Fprintln(stderr, "rollator browser:", err)
+			return 2
+		}
+		if rest, target, err = ps.Resolve(op, rest, os.LookupEnv); err != nil {
+			fmt.Fprintln(stderr, "rollator browser:", err)
+			return 2
+		}
+	}
 	base := os.Getenv(browser.EnvURL)
 	if base == "" {
 		fmt.Fprintf(stderr, "rollator browser: no browser bridge here. A demo gets one while it runs when its frontmatter says browser: true under rollator: (%s is unset)\n", browser.EnvURL)
@@ -116,7 +146,7 @@ func browserCommand(args []string, stdout, stderr io.Writer) int {
 	// case it never answers.
 	ctx, cancel := context.WithTimeout(ctx, timeout+5*time.Second)
 	defer cancel()
-	res, err := browser.Do(ctx, base, token, browser.Request{Op: op, Args: rest, TimeoutMS: timeout.Milliseconds()})
+	res, err := browser.Do(ctx, base, token, browser.Request{Op: op, Args: rest, Target: target, TimeoutMS: timeout.Milliseconds()})
 	switch {
 	case err == nil:
 	case errors.Is(err, browser.ErrToken):
@@ -172,8 +202,15 @@ func actionArgs(args []string) (timeout time.Duration, rest []string, err error)
 // runBridge runs the browser bridge for a demo that asks for it, and
 // gives the demo's shell its address and this rollator on PATH, so
 // `rollator browser` in a block is this rollator and finds this bridge.
-// stop closes it and puts the environment back.
-func runBridge() (stop func(), err error) {
+// The demo's page files, checked first, reach the shell in
+// ROLLATOR_PAGES. stop closes it and puts the environment back.
+func runBridge(p *plan.Plan) (stop func(), err error) {
+	pageFiles := demoPageFiles(p)
+	if len(pageFiles) > 0 {
+		if _, err := browser.LoadPages(pageFiles); err != nil {
+			return nil, err
+		}
+	}
 	port, err := browserPort()
 	if err != nil {
 		return nil, err
@@ -187,14 +224,23 @@ func runBridge() (stop func(), err error) {
 		return nil, fmt.Errorf("can't start the browser bridge on 127.0.0.1:%d (is another demo that uses the browser running? ROLLATOR_BROWSER_PORT picks another port, and the userscript must be made for it): %w", port, err)
 	}
 	oldURL, hadURL := os.LookupEnv(browser.EnvURL)
+	oldPages, hadPages := os.LookupEnv(browser.EnvPages)
 	oldPath := os.Getenv("PATH")
 	os.Setenv(browser.EnvURL, b.URL())
+	if len(pageFiles) > 0 {
+		os.Setenv(browser.EnvPages, strings.Join(pageFiles, string(os.PathListSeparator)))
+	}
 	if exe, err := os.Executable(); err == nil {
 		os.Setenv("PATH", filepath.Dir(exe)+string(os.PathListSeparator)+oldPath)
 	}
 	return func() {
 		b.Close()
 		os.Setenv("PATH", oldPath)
+		if hadPages {
+			os.Setenv(browser.EnvPages, oldPages)
+		} else {
+			os.Unsetenv(browser.EnvPages)
+		}
 		if hadURL {
 			os.Setenv(browser.EnvURL, oldURL)
 		} else {

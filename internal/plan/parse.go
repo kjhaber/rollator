@@ -42,6 +42,9 @@ func Parse(path string, src []byte) (*Plan, error) {
 			return nil, fmt.Errorf("%s: frontmatter: %w", path, err)
 		}
 		p.Meta = fm.Rollator
+		if len(p.Meta.Pages) > 0 && !p.Meta.Browser {
+			return nil, fmt.Errorf("%s: frontmatter: pages: names page files for browser actions, so it needs browser: true", path)
+		}
 		if t := p.Meta.Timeout; t != "" {
 			if d, err := time.ParseDuration(t); err != nil || d <= 0 {
 				return nil, fmt.Errorf("%s: frontmatter: timeout %q: want a duration such as 30s or 2m (never unlimited)", path, t)

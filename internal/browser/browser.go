@@ -28,6 +28,7 @@ const TokenHeader = "X-Rollator-Token"
 type Request struct {
 	Op        string   `json:"op"`
 	Args      []string `json:"args,omitempty"`
+	Target    *Target  `json:"target,omitempty"`
 	TimeoutMS int64    `json:"timeout_ms"`
 }
 
@@ -45,6 +46,7 @@ type Command struct {
 	ID        int64    `json:"id"`
 	Op        string   `json:"op"`
 	Args      []string `json:"args,omitempty"`
+	Target    *Target  `json:"target,omitempty"`
 	TimeoutMS int64    `json:"timeout_ms"`
 }
 
@@ -55,6 +57,7 @@ type TabInfo struct {
 	Load    string  `json:"load"`
 	URL     string  `json:"url"`
 	Title   string  `json:"title"`
+	Version int     `json:"version,omitempty"`
 	Focused bool    `json:"focused"`
 	Visible bool    `json:"visible"`
 	ID      int64   `json:"id,omitempty"`

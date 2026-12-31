@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -81,7 +82,13 @@ func (f *fakeTab) poll() *Command {
 // run it.
 func (f *fakeTab) goPoll() {
 	info := f.info
+	// The test may end with this poll still waiting: let it finish before
+	// the bridge closes (cleanups run last first), or it fails a test
+	// that is over.
+	done := make(chan struct{})
+	f.t.Cleanup(func() { <-done })
 	go func() {
+		defer close(done)
 		g := *f
 		g.info = info
 		if c := g.poll(); c != nil {
@@ -436,5 +443,51 @@ func TestCheckArgs(t *testing.T) {
 	}
 	if err := CheckArgs("fly", nil); err == nil || !strings.Contains(err.Error(), "goto") {
 		t.Errorf("fly: %v", err)
+	}
+}
+
+// A named element reaches the tab with its locator, description and page
+// check, for the userscript to use.
+func TestTargetReachesTab(t *testing.T) {
+	b := newBridge(t)
+	tab := newTab(t, b, "t1", "http://127.0.0.1:8000/")
+	tab.info.Version = UserscriptVersion
+	tab.poll()
+	tg := &Target{Ref: "P.E", Desc: "The E", JS: "document.body", Page: &PageCheck{Ref: "P", Title: "Page"}}
+	ch := do(b, Request{Op: "text", Args: []string{"P.E"}, Target: tg, TimeoutMS: 5000})
+	c := tab.next()
+	if c.Target == nil || c.Target.JS != "document.body" || c.Target.Page == nil || c.Target.Page.Title != "Page" {
+		t.Fatalf("tab got %+v (target %+v)", c, c.Target)
+	}
+	tab.answer(c, Result{OK: true, Value: "x"})
+	if r := await(t, ch); !r.OK {
+		t.Fatalf("result %+v", r)
+	}
+}
+
+// A tab whose userscript predates named elements would ignore the page
+// check and the jsLocator, so it isn't given one: the person is told to
+// reinstall the userscript.
+func TestTargetNeedsNewUserscript(t *testing.T) {
+	b := newBridge(t)
+	tab := newTab(t, b, "t1", "http://127.0.0.1:8000/")
+	tab.poll() // no version: an older userscript
+	ch := do(b, Request{Op: "click", Args: []string{"#e"}, Target: &Target{Ref: "P.E", CSS: "#e"}, TimeoutMS: 2000})
+	r := await(t, ch)
+	if r.OK || !strings.Contains(r.Error, "rollator browser userscript") {
+		t.Fatalf("result %+v", r)
+	}
+	// Plain selectors still work with it.
+	ch = do(b, Request{Op: "click", Args: []string{"#e"}, TimeoutMS: 5000})
+	tab.answer(tab.next(), Result{OK: true})
+	if r := await(t, ch); !r.OK {
+		t.Fatalf("plain click: %+v", r)
+	}
+}
+
+func TestUserscriptSaysItsVersion(t *testing.T) {
+	s := Userscript(47391, "tok", DefaultMatches)
+	if !strings.Contains(s, fmt.Sprintf("// @version      %d\n", UserscriptVersion)) || !strings.Contains(s, fmt.Sprintf("var VERSION = %d;", UserscriptVersion)) {
+		t.Errorf("userscript doesn't say version %d", UserscriptVersion)
 	}
 }

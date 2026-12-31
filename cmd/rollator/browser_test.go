@@ -64,7 +64,7 @@ func TestBrowserUsage(t *testing.T) {
 // fakeTab answers the bridge's next command with r.
 func fakeTab(t *testing.T, b *browser.Bridge, token string, r browser.Result) <-chan *browser.Command {
 	got := make(chan *browser.Command, 1)
-	info := browser.TabInfo{Tab: "t", Load: "l", URL: "http://127.0.0.1:8000/"}
+	info := browser.TabInfo{Tab: "t", Load: "l", URL: "http://127.0.0.1:8000/", Version: browser.UserscriptVersion}
 	// Connected before the action starts: with no tab, goto would open a
 	// browser instead.
 	body, _ := json.Marshal(info)
@@ -250,5 +250,125 @@ func TestBrowserTimeoutAnywhere(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"browser", "url", "--timeout", "soon"}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "duration") {
 		t.Errorf("bad timeout: exit %d, stderr %q", code, errOut.String())
+	}
+}
+
+const greeterPages = `{
+  "id": "GreeterApp",
+  "name": "Greeter application",
+  "location": { "local": "http://127.0.0.1:$GREETER_PORT/" },
+  "pages": {
+    "GreeterPage": {
+      "match": { "title": "Greeter" },
+      "elements": {
+        "Greet": { "type": "button", "selector": "#greet", "description": "Greet button" },
+        "Output": { "jsLocator": "document.getElementById('out')", "description": "Output message" }
+      }
+    }
+  }
+}`
+
+func writeGreeterPages(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "greeter.pages.json")
+	if err := os.WriteFile(p, []byte(greeterPages), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// With page files in ROLLATOR_PAGES, an action names an element and the
+// tab gets its locator, its description and the page to check.
+func TestBrowserActionByName(t *testing.T) {
+	b, token := startBridge(t, browserEnv(t))
+	t.Setenv(browser.EnvPages, writeGreeterPages(t))
+	got := fakeTab(t, b, token, browser.Result{OK: true})
+	var out, errOut bytes.Buffer
+	if code := run([]string{"browser", "click", "GreeterPage.Greet"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut.String())
+	}
+	c := <-got
+	if c == nil || c.Args[0] != "#greet" || c.Target == nil || c.Target.CSS != "#greet" || c.Target.Desc != "Greet button" || c.Target.Page == nil || c.Target.Page.Title != "Greeter" {
+		t.Errorf("the tab got %+v (target %+v)", c, c.Target)
+	}
+
+	t.Setenv("GREETER_PORT", "8123")
+	got = fakeTab(t, b, token, browser.Result{OK: true})
+	if code := run([]string{"browser", "goto", "GreeterApp"}, &out, &errOut); code != 0 {
+		t.Fatalf("goto GreeterApp: exit %d, stderr %q", code, errOut.String())
+	}
+	if c := <-got; c == nil || c.Args[0] != "http://127.0.0.1:8123/" || c.Target != nil {
+		t.Errorf("goto GreeterApp: the tab got %+v", c)
+	}
+}
+
+// A name the page files don't know is a usage error, before anything
+// reaches the browser; so is a page file that doesn't load.
+func TestBrowserBadName(t *testing.T) {
+	browserEnv(t)
+	t.Setenv(browser.EnvURL, "http://127.0.0.1:1") // never reached
+	t.Setenv(browser.EnvPages, writeGreeterPages(t))
+	var out, errOut bytes.Buffer
+	if code := run([]string{"browser", "click", "GreeterPage.Gret"}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "GreeterPage has no element Gret") {
+		t.Errorf("unknown element: exit %d, stderr %q", code, errOut.String())
+	}
+	bad := filepath.Join(t.TempDir(), "bad.pages.json")
+	os.WriteFile(bad, []byte(`{"id": "X", "pages": {"P": {"elements": {"E": {}}}}}`), 0o644)
+	t.Setenv(browser.EnvPages, bad)
+	errOut.Reset()
+	if code := run([]string{"browser", "click", "#greet"}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "bad.pages.json") {
+		t.Errorf("bad page file: exit %d, stderr %q", code, errOut.String())
+	}
+}
+
+// rollator browser pages lists what the page files name, from the files
+// given or from ROLLATOR_PAGES, and needs no bridge.
+func TestBrowserPages(t *testing.T) {
+	browserEnv(t)
+	p := writeGreeterPages(t)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"browser", "pages", p}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut.String())
+	}
+	for _, want := range []string{"GreeterApp", "Greeter application", "local", "$GREETER_PORT", "GreeterPage", `title "Greeter"`, "GreeterPage.Greet", "Greet button", "#greet", "GreeterPage.Output", "document.getElementById('out')"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("pages output lacks %q:\n%s", want, out.String())
+		}
+	}
+	t.Setenv(browser.EnvPages, p)
+	out.Reset()
+	if code := run([]string{"browser", "pages"}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "GreeterPage.Greet") {
+		t.Errorf("from %s: exit %d, stdout %q", browser.EnvPages, code, out.String())
+	}
+	os.Unsetenv(browser.EnvPages)
+	errOut.Reset()
+	if code := run([]string{"browser", "pages"}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "pages:") {
+		t.Errorf("no files: exit %d, stderr %q", code, errOut.String())
+	}
+}
+
+// pages: in the frontmatter, relative to the demo, reaches the demo's
+// shell as absolute paths in ROLLATOR_PAGES; a page file that doesn't
+// load stops the run before anything runs.
+func TestRunPassesPageFiles(t *testing.T) {
+	browserEnv(t)
+	t.Setenv("ROLLATOR_BROWSER_PORT", "0")
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "greeter.pages.json"), []byte(greeterPages), 0o644)
+	p := filepath.Join(dir, "d.md")
+	os.WriteFile(p, []byte("---\nrollator:\n  browser: true\n  pages: [greeter.pages.json]\n---\n# T\n\n## 1. Pages\n\n```sh\necho \"$ROLLATOR_PAGES\"\n```\n\n```assert\nstdout == \""+filepath.Join(dir, "greeter.pages.json")+"\"\n```\n"), 0o644)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"run", "-C", t.TempDir(), p}, &out, &errOut); code != 0 {
+		t.Errorf("exit %d\n%s\n%s", code, out.String(), errOut.String())
+	}
+	if v, ok := os.LookupEnv(browser.EnvPages); ok {
+		t.Errorf("rollator left %s=%s set after the run", browser.EnvPages, v)
+	}
+
+	os.WriteFile(filepath.Join(dir, "greeter.pages.json"), []byte(`{"id": "Greeter.App"}`), 0o644)
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"run", p}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "greeter.pages.json") || strings.Contains(out.String(), "Pages") {
+		t.Errorf("bad page file: exit %d\nstdout %q\nstderr %q", code, out.String(), errOut.String())
 	}
 }

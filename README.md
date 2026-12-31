@@ -75,4 +75,27 @@ The actions are `goto`, `url`, `title`, `click`, `type`, `wait`, `text`, `html`,
 
 `examples/browser-demo.md` shows it end to end. The userscript can't take screenshots: for those, call a browser tool such as `playwright-cli` from a block. `o` opens the file path it prints, as it opens URLs. `ROLLATOR_OPEN` replaces the desktop's `open`/`xdg-open` for both.
 
+### Names for pages and elements
+
+Selectors like `#addr1` break when a page changes, and they don't tell a reviewer much. A page file names them once, in JSON or YAML, and demos use the names:
+
+```json
+{
+  "id": "GreeterApp",
+  "location": { "dev": "http://127.0.0.1:$PORT/", "prod": "https://greeter.example.com/" },
+  "pages": {
+    "GreeterPage": {
+      "name": "Greeter page",
+      "match": { "title": "Greeter" },
+      "elements": {
+        "Name": { "type": "input", "selector": "#name", "description": "Name box" },
+        "Output": { "jsLocator": "document.getElementById('out')", "description": "Greeting" }
+      }
+    }
+  }
+}
+```
+
+List the files under `pages:` next to `browser: true`, relative to the demo. Then `rollator browser type GreeterPage.Name 'Ada'` types into `#name`, once the tab has checked that it is on the Greeter page (its title, URL pattern and/or selector, whichever `match` gives). A failure says what it was looking for: `no element matches Name box (GreeterPage.Name: #name)`. `goto GreeterApp` loads the app's location for `ROLLATOR_ENV` (set it before running, or in Setup; an app with one location needs none), with `$VARS` from the demo's shell. `goto GreeterPage` adds the page's `path`, and `wait GreeterPage` waits until the tab is on that page. `App.Page.Element` says which app when two have a page of the same name. A name the files don't know fails before anything reaches the browser, and `rollator browser pages FILE` checks a file and lists what it names. [docs/pages.schema.json](docs/pages.schema.json) is the schema, for editors and CI. Names need the current userscript: an older one is refused with word to reinstall it.
+
 License: MIT (see [LICENSE](LICENSE)).
