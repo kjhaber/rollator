@@ -111,7 +111,7 @@ Rollator stands in for a person at a terminal. A person doesn't retry a command 
 - **In `rollator run`**, nobody is watching, so the timeout stops the block with its signal: SIGINT (what Ctrl-C sends) unless the block says `{signal=TERM}` (or `KILL`, `HUP`, `QUIT`). If the command is still alive 2s later, rollator doesn't escalate. It reports what's left and how to stop it: `Command 'run-server.sh' timed out after 30s. Sending SIGINT (ctrl-c) failed to stop the process (id 123456). Recommended next step: kill process with 'kill -9 123456'.` The shell is then busy, so later steps are skipped, and Cleanup runs in a fresh shell restored from the run's snapshot. The run ends by naming any such process that is still alive.
 - **In the stepper**, a person is watching, so a timeout stops nothing. For timeouts of 10s or more, the footer counts down ("times out in 4s") once the larger of 5s and a quarter of the timeout is left (with the 15s default, from 10s in). Past the timeout, the footer says so, and the step fails when the command ends or is interrupted. Ctrl-C sends the block's signal. If the command outlives it by 2s, the footer names the process, and `K` sends it `kill -9`.
 - **`{interrupt=2s}`** sends the block's signal after that long, as a person would, for commands that run until stopped (`tail -f`, `watch`, a server in the foreground). The exit status the signal causes (130 for Ctrl-C) isn't a failure, and the checks run on what it printed.
-- **`if-fails` fences** follow a command, like `expect`. Their Markdown is shown when that command fails, errors or times out: in the stepper's detail, in `run`'s output, and in the JSON (`if_fails`) and JUnit reports. `if-fails timeout` is shown only for a timeout, in place of the general one. Other Markdown viewers show the fence as an ordinary code block.
+- **`if-fails` fences** follow a command, like `expect`. Their Markdown is shown when that command fails, errors or times out: rendered in the stepper's detail, and as written in `run`'s output and in the JSON (`if_fails`) and JUnit reports. `if-fails timeout` is shown only for a timeout, in place of the general one. Other Markdown viewers show the fence as an ordinary code block.
 
 ````markdown
 ```sh {timeout=30s}
@@ -196,6 +196,8 @@ Careful hand-written demos follow a rule: secrets never reach the terminal. The 
 
 The step list sits on the left with status icons, as a checklist. On the right is the selected step: its prose, commands, expect/assert blocks, live output, and each check with a diff.
 
+A step's prose, and the `if-fails` guidance under a failed block, are Markdown. The stepper renders the parts a person reads there (paragraphs, emphasis, code, lists, links and headings) with [glamour](https://github.com/charmbracelet/glamour), wrapped to the pane. Parsing stays line-based. `NO_COLOR` keeps the words and drops the styling. `rollator run` and the reports leave the guidance as it was written.
+
 A block often holds several commands. `→` moves focus into the step's commands, split into top-level shell commands by a bash parser (`mvdan.cc/sh`), so continuation lines, heredocs and loops stay whole, and comment lines aren't picked. `enter` runs only the picked command, in the shared shell. Its output is shown under its block, and the step's checks and status are left alone, because the checks describe the whole block. `c` copies, using the system clipboard, or else tmux's buffer, or else OSC 52.
 
 | Key | Action |
@@ -237,7 +239,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
 5. **Killing rollator without cleanup leaves servers running.** A killed tmux session left the demo's server listening on its fixed port. The next run quietly talked to the stale server, and its first step failed with confusing output. Needed: run cleanup on SIGHUP, SIGTERM and SIGINT, and record the run's state in a file so the next start can say "a previous run didn't clean up; run its cleanup?" Demos can help themselves by using a free port, as the kv example does. (Since done: see "Stopping, and runs that never cleaned up".)
 6. **Slug IDs from long headings are unwieldy** (`8-the-owner-approves-through-the-ui-and-the-loop-commits`). Cap them at about 4 words, or use the heading's number (`8`). (Since done, as shortest unique name prefixes.)
 7. **Rollator's own shell plumbing must be invisible.** The first tmux transcript was unreadable: long `source '/var/folders/…'` lines. That led to the short self-erasing line and the helpers above.
-8. **Line-based parsing was enough,** and it gives exact line numbers for errors and for `u` rewrites. goldmark (or glamour, for rendering prose in the TUI) can come later for display only.
+8. **Line-based parsing was enough,** and it gives exact line numbers for errors and for `u` rewrites. (Since done for display only: the stepper renders prose with glamour. See "Interactive stepper".)
 
 ## Decisions
 
@@ -250,6 +252,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
 | Checks | `expect` snapshot + `assert` one-liners | snapshot for the common case, one-liners for JSON and unordered output |
 | Runme compatibility | a tie-breaker only: attribute syntax plus `name` and `excludeFromRunAll`; no dependency on Runme | Runme's TUI isn't importable; its attributes are cheap to match, but working in Runme isn't a goal |
 | Parser | line-based scanner | exact line numbers; the format needs only headings and fences |
+| Prose in the stepper | glamour, on lipgloss v2, cached per step and width | display only; `NO_COLOR` and a failed render keep readable text in the pane |
 | Manual steps | no syntax: a step without commands is manual; one with commands but no checks is unchecked | existing prose demos work as is |
 
 ## Open questions

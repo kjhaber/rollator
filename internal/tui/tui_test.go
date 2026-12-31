@@ -837,3 +837,70 @@ func TestIfFailsShows(t *testing.T) {
 	h.wait("Is the server up?")
 	h.quit()
 }
+
+// The detail pane renders a step's Markdown: code spans, lists and links,
+// and the screen matches the prose golden.
+func TestStepProseRendersMarkdown(t *testing.T) {
+	src := "# Demo\n\n## 1. Read\n\n" + proseSrc
+	h := start(t, src)
+	h.wait("enter: run")
+	h.wait("put a value")
+	s, ok := h.snapshot()
+	if !ok {
+		t.Fatal("no screen")
+	}
+	for _, raw := range []string{"`store`", "[docs](https://example.com/store)", "### Keep", "```"} {
+		if strings.Contains(s, raw) {
+			t.Errorf("raw markdown %q on screen:\n%s", raw, s)
+		}
+	}
+	for _, want := range []string{"store", "• put a value", "• get it back", "docs", "https://example.com/store", "Keep it", "echo hello"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("screen missing %q:\n%s", want, s)
+		}
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "plan.md")
+	os.WriteFile(path, []byte(src), 0o644)
+	p, err := plan.Parse(path, []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := shell.NewPipe(dir, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	m := newModel(runner.New(p, sess), runner.Options{})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	got := ansi.Strip(m.render())
+	golden := filepath.Join("testdata", "prose.golden")
+	if updating() {
+		os.WriteFile(golden, []byte(got), 0o644)
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("%v (run go test ./internal/tui -run TestStepProseRendersMarkdown -update)", err)
+	}
+	if got != string(want) {
+		t.Fatalf("prose layout changed (run with -update if intended):\n--- got\n%s\n--- want\n%s", got, want)
+	}
+}
+
+// if-fails guidance is Markdown too: a code span is not shown raw.
+func TestIfFailsRendersMarkdown(t *testing.T) {
+	h := start(t, "# Demo\n\n## 1. Bad\n\n```sh\nfalse\n```\n\n```if-fails\nTry `curl localhost:8080`.\n```\n")
+	h.wait("enter: run")
+	h.key("enter")
+	h.wait("if it fails")
+	h.wait("curl localhost:8080")
+	s, ok := h.snapshot()
+	if !ok {
+		t.Fatal("no screen")
+	}
+	if strings.Contains(s, "`curl localhost:8080`") {
+		t.Fatalf("if-fails kept the code span raw:\n%s", s)
+	}
+	h.quit()
+}

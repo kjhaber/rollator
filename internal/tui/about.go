@@ -66,6 +66,7 @@ func helpLines() []string {
 			out = append(out, fmt.Sprintf("  %-16s %s", k[0], k[1]))
 		}
 	}
+	out = append(out, "", "A step's prose and its if-fails note are rendered as Markdown.")
 	return out
 }
 

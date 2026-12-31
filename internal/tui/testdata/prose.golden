@@ -1,0 +1,30 @@
+Demo                              │ 1. Read  · pending                                              
+                                  │ plan.md:3 · read                                                
+ · 1. Read                        │                                                                 
+                                  │ Use the store command.                                          
+1 pending                         │                                                                 
+                                  │ • put a value                                                   
+                                  │ • get it back                                                   
+                                  │                                                                 
+                                  │ See the docs https://example.com/store.                         
+                                  │                                                                 
+                                  │ Keep it                                                         
+                                  │   echo hello                                                    
+                                  │                                                                 
+                                  │                                                                 
+                                  │ Manual step: follow the description, then press p (pass) or f   
+                                  │ (fail).                                                         
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                  │                                                                 
+                                                                                                    
+────────────────────────────────────────────────────────────────────────────────────────────────────
+enter: run · n: run, then next · a: run until something needs you · ?: help

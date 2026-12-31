@@ -81,6 +81,10 @@ type model struct {
 
 	times         bool       // show when blocks ran and how long they took
 	setShellTimes func(bool) // tells the shell pane; tests replace it
+
+	plain        bool                // NO_COLOR: prose has no ANSI color
+	proseCache   map[proseKey]string // rendered Markdown, per step, width and source
+	proseRenders int                 // cache misses; the view redraws on every tick
 }
 
 type (
@@ -150,6 +154,8 @@ func newModel(r *runner.Runner, opts runner.Options) *model {
 		}
 	}
 	m.msg = "enter: run · n: run, then next · a: run until something needs you · ?: help"
+	m.plain = os.Getenv("NO_COLOR") != ""
+	m.proseCache = map[proseKey]string{}
 	return m
 }
 
@@ -828,7 +834,6 @@ func (m *model) counts() string {
 func (m *model) detail(w int) string {
 	st := m.cur()
 	res := m.r.Results[st.ID]
-	wrap := lipgloss.NewStyle().Width(w)
 	var b strings.Builder
 	head := bold.Render(st.Title) + "  " + icon(m.status(st.ID)) + " " + dim.Render(string(m.status(st.ID)))
 	if st.ExcludeFromRunAll {
@@ -837,7 +842,7 @@ func (m *model) detail(w int) string {
 	b.WriteString(head + "\n")
 	b.WriteString(dim.Render(fmt.Sprintf("%s:%d · %s", filepath.Base(m.r.Plan.Path), st.Line, st.ID)) + "\n\n")
 	if st.Description != "" {
-		b.WriteString(wrap.Render(st.Description) + "\n")
+		b.WriteString(m.prose(st.ID, st.Description, w) + "\n")
 	}
 	if res.Verdict != "" || res.Notes != "" {
 		b.WriteString("\n" + bold.Render("Reviewer: ") + res.Verdict + " " + res.Notes + "\n")
@@ -915,12 +920,12 @@ func (m *model) detail(w int) string {
 				}
 			}
 			if br.Guidance != "" {
-				b.WriteString(warnSty.Render("  ➜ if it fails:") + "\n" + indent(wrapTo(br.Guidance, w-6), "      ") + "\n")
+				b.WriteString(warnSty.Render("  ➜ if it fails:") + "\n" + indent(m.prose(st.ID, br.Guidance, max(1, w-6)), "      ") + "\n")
 			}
 		}
 	}
 	if !st.Automated() {
-		b.WriteString("\n" + warnSty.Render("Manual step: follow the description, then press p (pass) or f (fail).") + "\n")
+		b.WriteString("\n" + warnSty.Render(wrapTo("Manual step: follow the description, then press p (pass) or f (fail).", w)) + "\n")
 	}
 	return b.String()
 }
