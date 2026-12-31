@@ -33,6 +33,8 @@ Usage:
   rollator run  [flags] DEMO.md   run every step without stopping (check the demo still does what it says)
   rollator list DEMO.md           show the steps rollator found
   rollator cleanup DEMO.md        run the cleanup of earlier runs that stopped before it
+  rollator exec --step REF DEMO.md   print a step's commands to eval in this shell
+  rollator completion SHELL       print a completion script (bash, zsh or fish)
   rollator --version              print the version
   rollator DEMO.md                step on a terminal; run when CI is set or output isn't a terminal
 
@@ -60,6 +62,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		switch args[0] {
 		case "step", "run", "list", "cleanup":
 			mode, args = args[0], args[1:]
+		case "exec":
+			return execCommand(args[1:], stdout, stderr)
+		case "completion":
+			return completionCommand(args[1:], stdout, stderr)
+		case "__complete-steps":
+			return completeSteps(args[1:], stdout, stderr)
 		}
 	}
 

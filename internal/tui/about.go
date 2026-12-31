@@ -67,6 +67,7 @@ func helpLines() []string {
 		}
 	}
 	out = append(out, "", "A step's prose and its if-fails note are rendered as Markdown.")
+	out = append(out, "", `From your shell: eval "$(rollator exec DEMO.md --step id)"`)
 	return out
 }
 

@@ -635,6 +635,7 @@ func TestHelpScreen(t *testing.T) {
 		"Running", "run, then move on", "shift+enter",
 		"Moving", "Reviewing", "pass / fail", "timestamps",
 		"a", "about rollator",
+		"rollator exec",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("help screen lacks %q:\n%s", want, s)

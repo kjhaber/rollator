@@ -141,10 +141,22 @@ How a block is stopped:
 
 The unchecked status lets a prose-only demo run headless: the commands exited 0, and a person still has to look. `--strict` is the bar for a demo whose checks are meant to be complete.
 
+### One step in your shell
+
+`rollator exec DEMO.md --step REF` prints that step's command blocks and runs nothing. A child process cannot change the caller's directory or variables, so the caller evals the text:
+
+```sh
+eval "$(rollator exec DEMO.md --step setup)"
+```
+
+`--step` repeats, in the order given, before or after the file. REF is the same reference `--include` takes: an id, a whole name, or the start of a name, and the first match wins. An unknown ref is an error on stderr, with a non-zero exit and no code on stdout. A step with no commands is a manual step; that is an error too, and no code is printed for any of the requested steps. `expect`, `assert` and `if-fails` fences stay out of the output, as do timeouts and signals: those belong to rollator, and this shell is the user's. The blocks are bash. Bash and zsh can both eval the output. A block that uses bash-only syntax is the user's call under zsh; rollator does not wrap the blocks or refuse zsh, because a guard would either skip portable commands or leave the caller's shell.
+
+`rollator completion bash`, `zsh` or `fish` prints a completion script for subcommands, flags, `.md` files, and step ids and names after `--step` and `--include`. The script asks `rollator __complete-steps DEMO.md`, which prints one line per id and, when the name differs, per name: the word, a tab, and the step's title. That helper is not listed in `--help`.
+
 ## Architecture
 
 ```
-cmd/rollator        CLI: step | run | list | cleanup | --version; flags; signals; text output
+cmd/rollator        CLI: step | run | list | cleanup | exec | completion | --version; flags; signals; text output
 internal/plan       line-based parser of a demo (headings + fences, exact line numbers) and AcceptExpect rewriting
 internal/check      expect snapshots (wildcards, diff) and assert one-liners (gojq)
 internal/shell      Session: one persistent bash; Pipe (headless) and Tmux (visible pane) backends
@@ -273,6 +285,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
    - Seen once and not reproduced: `bash: child setpgid (…): Operation not permitted` in the shell pane, after a block that started a background job. The e2e suite fails if it recurs.
 2. **Format features from the trial:**
    - Done: `expect {order=any}`, short step IDs (name prefixes), and `rollator run --update`.
+   - Done: `rollator exec` prints a step's commands for the current shell to eval, and `rollator completion` prints bash, zsh and fish scripts.
    - Done: a timeout on every command (15s by default, `{timeout=…}` per block), a countdown as it nears, `{signal=…}` and `{interrupt=…}`, reports of commands that won't stop, and `if-fails` guidance.
    - Dropped: `{retry=…}`: no automatic retries.
 3. **Agent loop:**

@@ -19,8 +19,29 @@ bin/rollator step DEMO.md                   # interactive; inside tmux, the shel
 bin/rollator run --report-json r.json DEMO.md   # headless; exit 1 when a check fails
 bin/rollator run --update DEMO.md            # rewrite the expect blocks that failed with the actual output
 bin/rollator cleanup DEMO.md                # run the cleanup of an earlier run that was killed first
+bin/rollator exec --step setup DEMO.md      # print that step's commands; eval them in this shell
 bin/rollator --version                      # print the version
 ```
+
+`rollator exec` runs nothing. It prints the step's command blocks so the current shell can eval them, and `cd` and variables stick:
+
+```sh
+eval "$(rollator exec DEMO.md --step setup)"
+```
+
+`--step` repeats, in order. It takes a step id, name, or name prefix, the same as `--include`. The blocks are bash. Bash and zsh can both eval the output; a block that uses bash-only syntax is yours to judge under zsh.
+
+Shell completion covers subcommands, flags, demo files, and step ids and names after `--step` and `--include`:
+
+```sh
+# bash, in ~/.bashrc
+eval "$(rollator completion bash)"
+
+# zsh, in ~/.zshrc, after compinit
+eval "$(rollator completion zsh)"
+```
+
+Fish: `rollator completion fish > ~/.config/fish/completions/rollator.fish`.
 
 `examples/kv-demo.md` walks through a toy key-value CLI (`examples/kv.sh`) and a small HTTP server, and shows every kind of step the format has. Run it from the repo root: `bin/rollator step examples/kv-demo.md` (it needs `jq`, `curl` and `python3`). `make all` also runs it headless, as one of the project's tests.
 
