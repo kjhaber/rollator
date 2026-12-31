@@ -16,6 +16,8 @@ Or build from source (Go 1.26 or later): `make build` writes `bin/rollator`. A r
 make all                                    # vet, test (end-to-end tests need tmux), build bin/rollator
 bin/rollator list examples/kv-demo.md       # show the steps it found
 bin/rollator step DEMO.md                   # interactive; inside tmux, the shell gets a pane below
+bin/rollator step DEMOS/                    # choose a demo in that directory, then step through it
+bin/rollator list DEMOS/                    # list the *.md demos there (not in subdirectories)
 bin/rollator run --report-json r.json DEMO.md   # headless; exit 1 when a check fails
 bin/rollator run --update DEMO.md            # rewrite the expect blocks that failed with the actual output
 bin/rollator cleanup DEMO.md                # run the cleanup of an earlier run that was killed first
@@ -44,6 +46,8 @@ eval "$(rollator completion zsh)"
 Fish: `rollator completion fish > ~/.config/fish/completions/rollator.fish`.
 
 `examples/kv-demo.md` walks through a toy key-value CLI (`examples/kv.sh`) and a small HTTP server, and shows every kind of step the format has. Run it from the repo root: `bin/rollator step examples/kv-demo.md` (it needs `jq`, `curl` and `python3`). `make all` also runs it headless, as one of the project's tests.
+
+`rollator step` on a directory lists the markdown files there, one level deep, with each demo's title and step count. Enter opens one in its own shell. `q` offers that demo's cleanup and returns to the list, which shows how the demo came out this time; `q` on the list exits. `rollator run` and `rollator cleanup` still take one demo file. `rollator list` on a directory prints the catalog.
 
 See [docs/design.md](docs/design.md) for the format, architecture and what the prototype taught us, and [docs/research/prior-art.md](docs/research/prior-art.md) for the tools considered.
 

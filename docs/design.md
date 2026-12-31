@@ -156,7 +156,7 @@ eval "$(rollator exec DEMO.md --step setup)"
 ## Architecture
 
 ```
-cmd/rollator        CLI: step | run | list | cleanup | exec | completion | --version; flags; signals; text output
+cmd/rollator        CLI: step | run | list | cleanup | exec | completion | --version; a directory menu for step and list; flags; signals; text output
 internal/plan       line-based parser of a demo (headings + fences, exact line numbers) and AcceptExpect rewriting
 internal/check      expect snapshots (wildcards, diff) and assert one-liners (gojq)
 internal/shell      Session: one persistent bash; Pipe (headless) and Tmux (visible pane) backends
@@ -231,6 +231,12 @@ A block often holds several commands. `→` moves focus into the step's commands
 | `q` | quit, offering to run cleanup first |
 | `?` | the Help screen: every key, grouped by task, with the version and home page. From it, `a` opens About (and a small animation of a man walking with his rollator). `?`, `esc` or `q` closes them; `ctrl+c` still interrupts a running step |
 
+### A directory of demos
+
+`rollator step DIR` (and `rollator DIR` on a terminal) lists the `*.md` files directly in that directory. It does not open subdirectories. Each file that parses is a row: its name, title, and step count. A file that does not parse is listed with the error and cannot be opened; a file with no steps cannot be opened either. Enter opens the selected demo in the stepper, in a new shell. `q` there offers that demo's cleanup, exactly as quitting a single demo does, and then returns to the menu. The menu shows each demo's last outcome from this process (OK or FAIL, and how many steps passed, failed, and so on) when something actually ran. `q` on the menu exits. Nothing in the shell carries from one demo to the next.
+
+Run records stay per demo file, so `rollator cleanup FILE` still finishes one that was left, including after the menu process has exited. `rollator list DIR` prints the same catalog. `rollator run DIR` and `rollator cleanup DIR` are rejected: both act on one demo. Running every file in a directory would need its own rules for failures, reports and `--update`, which the menu does not pretend to be. On a terminal that is not interactive (CI, or stdout not a terminal), a bare directory is rejected the same way, with the list command named in the message. `--include`, `--report-json` and `--report-junit` also require one demo file.
+
 ### Timestamps
 
 Each block's output header in the panel ends with its timing, dim: `14:02:31 → 14:02:32 · 1.2s`. The shell pane's prompt shows the same for the last command, whether rollator ran it or the person typed it, plus ` · exit N` when it failed. The prompt's timing comes from bash itself (`PS0` and `EPOCHREALTIME`, so bash 5 or later), and the tmux backend reports those numbers to rollator, so the panel and the pane always agree. `t` hides both when the timing would distract. The JSON report records each block's start time and duration.
@@ -274,6 +280,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
 3. **Retry semantics:** settled: no automatic retries (see trial finding 4).
 4. **Bubble Tea v1 or v2?** Settled: v2, for `shift+enter` (it reads the kitty keyboard protocol). Its renderer redraws only changed cells, so the TUI tests read the screen through a snapshot message instead of searching the output stream.
 5. **Browser steps:** prototype them as shell steps that call `playwright-cli` or `agent-browser` (both keep a browser open between calls), plus a manual verdict. Add an `o` key to open a screenshot or URL that the step prints.
+6. **A step that points at another demo file.** A walkthrough might want to hand the person to a different file ("now open the auth demo") instead of only listing a directory and letting them pick. That is a separate feature: it would have to say which file, whether that demo gets a fresh shell, and how cleanup of the caller and the callee fit together. Not built. Choosing a file from `rollator step DIR` is the way to open another demo for now.
 
 ## Roadmap from here
 
@@ -283,6 +290,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
    - Done: teatest tests drive the TUI in-process (keys in, screen text, final state and demo file out), plus a golden file for the layout.
    - Done: an end-to-end suite (`e2e/`, part of `make all`, or `make e2e` alone) runs the built binary in a private tmux server and sends real keys, `shift+enter` included. It reads both the stepper and the shell pane, and after every scenario checks that the shell pane closed, TMPDIR is empty, nothing is still running, and bash printed no errors. It found three bugs the other tests couldn't: re-running the example's Setup leaked its scratch directory and server, the shell pane didn't get rollator's environment, and rollator could type into the pane before bash had started.
    - Seen once and not reproduced: `bash: child setpgid (…): Operation not permitted` in the shell pane, after a block that started a background job. The e2e suite fails if it recurs.
+   - Done: `rollator step DIR` opens a menu of that directory's demos (see "A directory of demos").
 2. **Format features from the trial:**
    - Done: `expect {order=any}`, short step IDs (name prefixes), and `rollator run --update`.
    - Done: `rollator exec` prints a step's commands for the current shell to eval, and `rollator completion` prints bash, zsh and fish scripts.

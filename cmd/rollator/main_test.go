@@ -79,6 +79,90 @@ func TestVersionFlag(t *testing.T) {
 	}
 }
 
+func TestSessionOutcome(t *testing.T) {
+	ok := sessionOutcome(&runner.Report{Summary: runner.Summary{runner.Passed: 2, runner.Unchecked: 1}})
+	if ok != "OK · 2 passed, 1 unchecked" {
+		t.Fatalf("outcome = %q", ok)
+	}
+	bad := sessionOutcome(&runner.Report{Summary: runner.Summary{runner.Passed: 1, runner.Failed: 1, runner.Pending: 3}})
+	if bad != "FAIL · 1 passed, 1 failed" {
+		t.Fatalf("outcome = %q", bad)
+	}
+	if got := sessionOutcome(&runner.Report{Summary: runner.Summary{runner.Pending: 4}}); got != "" {
+		t.Fatalf("nothing ran = %q", got)
+	}
+	if got := sessionOutcome(nil); got != "" {
+		t.Fatalf("nil = %q", got)
+	}
+}
+
+func TestDirectoryCommands(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	write := func(name, src string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("b.md", "# Beta\n\n## 1. One\n\n```sh\ntrue\n```\n")
+	write("a.md", "# Alpha\n\n## Setup\n\n```sh\ntrue\n```\n\n## 1. Two\n\n```sh\ntrue\n```\n")
+	write("broken.md", "# Broken\n\n## 1. Nope\n\n```assert\nexit 0\n```\n")
+	write("boom.md", "# Boom\n\n## 1. Side effect\n\n```sh\ntouch "+marker+"\n```\n")
+	if err := os.MkdirAll(filepath.Join(dir, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write("nested/inner.md", "# Nested\n\n## 1. Skip\n\n```sh\ntrue\n```\n")
+
+	t.Run("list", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		if code := run([]string{"list", dir}, &out, &errOut); code != 0 {
+			t.Fatalf("exit %d\n%s%s", code, out.String(), errOut.String())
+		}
+		for _, text := range []string{"a.md", "Alpha", "2 steps", "b.md", "Beta", "1 step", "broken.md", "assert block has no command block before it"} {
+			if !strings.Contains(out.String(), text) {
+				t.Errorf("list missing %q:\n%s", text, out.String())
+			}
+		}
+		if strings.Contains(out.String(), "Nested") || strings.Contains(out.String(), "inner.md") {
+			t.Errorf("list recursed:\n%s", out.String())
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("list ran a demo")
+		}
+	})
+
+	reject := func(t *testing.T, args []string, want string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		code := run(args, &out, &errOut)
+		if code != 2 || !strings.Contains(errOut.String(), want) {
+			t.Fatalf("exit %d, stderr %q, want it to mention %q", code, errOut.String(), want)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("a demo ran")
+		}
+	}
+	t.Run("run", func(t *testing.T) {
+		reject(t, []string{"run", dir}, "needs one demo file")
+	})
+	t.Run("cleanup", func(t *testing.T) {
+		reject(t, []string{"cleanup", dir}, "needs one demo file")
+	})
+	t.Run("headless", func(t *testing.T) {
+		if isTerminal(os.Stdout) && os.Getenv("CI") == "" {
+			t.Skip("stdout is a terminal; a bare directory would open the menu")
+		}
+		reject(t, []string{dir}, "demo file")
+	})
+	t.Run("include", func(t *testing.T) {
+		reject(t, []string{"list", "--include", "setup", dir}, "one demo file")
+	})
+	t.Run("report", func(t *testing.T) {
+		reject(t, []string{"list", "--report-json", filepath.Join(dir, "r.json"), dir}, "one demo file")
+	})
+}
+
 func TestListAndBadPlan(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"list", "../../examples/kv-demo.md"}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "excludeFromRunAll") {

@@ -298,6 +298,26 @@ const withCleanup = "# Demo\n\n" +
 	"## 1. Step\n\n```sh\ntrue\n```\n\n" +
 	"## Cleanup\n\n```sh\ntouch cleanup-ran\n```\n"
 
+func TestLeaveToMenuOffersCleanupAndSaysSo(t *testing.T) {
+	h := startWith(t, withCleanup, func(m *model) { m.leaveToMenu = true })
+	h.wait("back to demos")
+	h.key("?")
+	h.wait("return to the menu")
+	h.key("esc")
+	h.key("enter")
+	h.wait("1 passed")
+	h.key("q")
+	h.wait("leaving this demo")
+	h.key("y")
+	fm := h.tm.FinalModel(t, teatest.WithFinalTimeout(15*time.Second)).(*model)
+	if _, err := os.Stat(filepath.Join(h.dir, "cleanup-ran")); err != nil {
+		t.Fatal("cleanup did not run")
+	}
+	if s := fm.r.Results["cleanup"].Status; s != runner.Passed {
+		t.Fatalf("cleanup = %s", s)
+	}
+}
+
 func TestQuitRunsCleanupWhenAsked(t *testing.T) {
 	h := start(t, withCleanup)
 	h.wait("enter: run")

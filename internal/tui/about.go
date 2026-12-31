@@ -50,12 +50,13 @@ var helpSections = []struct {
 	{"Other", [][2]string{
 		{"?", "this help; ? again, esc or q closes it"},
 		{"a", "(here in Help) about rollator"},
-		{"q", "quit (offers to run cleanup)"},
+		{"q", "quit (offers to run cleanup)"}, // a directory menu says this returns there; see helpLines
 	}},
 }
 
-// helpLines is the Help screen's body.
-func helpLines() []string {
+// helpLines is the Help screen's body. From a directory of demos, q returns
+// to that menu after the same cleanup offer as quitting one demo.
+func (m *model) helpLines() []string {
 	var out []string
 	for i, s := range helpSections {
 		if i > 0 {
@@ -63,7 +64,11 @@ func helpLines() []string {
 		}
 		out = append(out, bold.Render(s.title))
 		for _, k := range s.keys {
-			out = append(out, fmt.Sprintf("  %-16s %s", k[0], k[1]))
+			desc := k[1]
+			if m.leaveToMenu && k[0] == "q" {
+				desc = "leave this demo (offers to run cleanup) and return to the menu"
+			}
+			out = append(out, fmt.Sprintf("  %-16s %s", k[0], desc))
 		}
 	}
 	out = append(out, "", "A step's prose and its if-fails note are rendered as Markdown.")
@@ -74,7 +79,7 @@ func helpLines() []string {
 // renderHelp draws the Help screen, scrolled to top, in w×h.
 func (m *model) renderHelp() string {
 	head := padRight(bold.Render("Help"), 6) + dim.Render("  rollator "+version()+" · "+homePage)
-	body := helpLines()
+	body := m.helpLines()
 	rows := max(1, m.h-4) // header, blank, rule, footer
 	top := min(max(0, m.helpTop), max(0, len(body)-rows))
 	m.helpTop = top
@@ -86,7 +91,7 @@ func (m *model) renderHelp() string {
 		body[i] = trunc(l, m.w)
 	}
 	foot := "?/esc: close · a: about rollator"
-	if len(helpLines()) > rows {
+	if len(m.helpLines()) > rows {
 		foot += " · ↑/↓: scroll"
 	}
 	return trunc(head, m.w) + "\n\n" + strings.Join(body, "\n") + "\n" + strings.Repeat("─", m.w) + "\n" + dim.Render(trunc(foot, m.w))

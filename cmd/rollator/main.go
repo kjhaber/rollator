@@ -29,14 +29,14 @@ func init() { tui.SetReleaseVersion(version) }
 const usage = `rollator: run Markdown demos.
 
 Usage:
-  rollator step [flags] DEMO.md   step through a demo interactively (TUI)
-  rollator run  [flags] DEMO.md   run every step without stopping (check the demo still does what it says)
-  rollator list DEMO.md           show the steps rollator found
-  rollator cleanup DEMO.md        run the cleanup of earlier runs that stopped before it
-  rollator exec --step REF DEMO.md   print a step's commands to eval in this shell
-  rollator completion SHELL       print a completion script (bash, zsh or fish)
-  rollator --version              print the version
-  rollator DEMO.md                step on a terminal; run when CI is set or output isn't a terminal
+  rollator step [flags] DEMO.md|DIR   step through a demo, or choose one in a directory
+  rollator run  [flags] DEMO.md       run every step without stopping (check the demo still does what it says)
+  rollator list DEMO.md|DIR           show a demo's steps, or the demos in a directory
+  rollator cleanup DEMO.md            run the cleanup of earlier runs that stopped before it
+  rollator exec --step REF DEMO.md    print a step's commands to eval in this shell
+  rollator completion SHELL           print a completion script (bash, zsh or fish)
+  rollator --version                  print the version
+  rollator DEMO.md|DIR                step on a terminal; run a file when CI is set or output isn't a terminal
 
 Flags:
 `
@@ -94,6 +94,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	path := fs.Arg(0)
+	fi, err := os.Stat(path)
+	if err != nil {
+		fmt.Fprintln(stderr, "rollator:", err)
+		return 2
+	}
+	if fi.IsDir() {
+		if len(includes) > 0 || *jsonOut != "" || *junitOut != "" {
+			fmt.Fprintln(stderr, "rollator: --include, --report-json and --report-junit apply to one demo file, not a directory")
+			return 2
+		}
+		return runDir(mode, path, dirConfig{workdir: *dir, strict: *strict, timeout: *timeout, noTmux: *noTmux, noTimes: *noTimes}, stdout, stderr)
+	}
 	src, err := os.ReadFile(path)
 	if err != nil {
 		fmt.Fprintln(stderr, "rollator:", err)
@@ -127,34 +139,39 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if mode == "cleanup" {
 		return cleanupCommand(store, p, abs, path, opts, stdout, stderr)
 	}
-	orphans(store, p, abs, path, mode, opts, stdout, stderr)
 
 	workdir := *dir
 	if workdir == "" {
 		workdir, _ = os.Getwd()
 	}
-	scratch, err := os.MkdirTemp("", "rollator-")
-	if err != nil {
-		fmt.Fprintln(stderr, "rollator:", err)
-		return 2
-	}
-	defer os.RemoveAll(scratch)
-
-	// While a demo with cleanup runs, a record of it lets a later rollator
-	// clean up if this one is killed before it can.
-	var rec *state.Run
-	if hasCleanup(p) {
-		if rec, err = store.Begin(abs, workdir, scratch); err != nil {
-			fmt.Fprintln(stderr, "rollator: can't record the run (cleanup after a crash won't be offered):", err)
-			rec = nil
-		}
-	}
 	ctx, signalled, stopWatching := watchSignals(stderr)
 	defer stopWatching()
 	var rep *runner.Report
 
-	switch mode {
-	case "run":
+	if mode == "step" {
+		var err error
+		rep, err = stepFile(ctx, p, path, opts, workdir, *noTmux, !*noTimes, false, store, nil, stdout, stderr)
+		if err != nil && ctx.Err() == nil {
+			return 2
+		}
+	} else {
+		orphans(store, p, abs, path, mode, opts, stdout, stderr)
+		scratch, err := os.MkdirTemp("", "rollator-")
+		if err != nil {
+			fmt.Fprintln(stderr, "rollator:", err)
+			return 2
+		}
+		defer os.RemoveAll(scratch)
+
+		// While a demo with cleanup runs, a record of it lets a later rollator
+		// clean up if this one is killed before it can.
+		var rec *state.Run
+		if hasCleanup(p) {
+			if rec, err = store.Begin(abs, workdir, scratch); err != nil {
+				fmt.Fprintln(stderr, "rollator: can't record the run (cleanup after a crash won't be offered):", err)
+				rec = nil
+			}
+		}
 		sess, err := shell.NewPipe(workdir, scratch)
 		if err != nil {
 			fmt.Fprintln(stderr, "rollator:", err)
@@ -175,44 +192,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 			default:
 				fmt.Fprintf(stdout, "--update: updated the expect blocks of step(s) %s in %s; run again to check\n", strings.Join(ids, ", "), path)
 			}
-		}
-	case "step":
-		var sess shell.Session
-		if os.Getenv("TMUX") != "" && !*noTmux {
-			t, err := shell.NewTmux(workdir, scratch, os.Getenv("TMUX_PANE"))
-			if err != nil {
-				fmt.Fprintln(stderr, "rollator:", err)
-				return 2
-			}
-			sess = t
-		} else {
-			pp, err := shell.NewPipe(workdir, scratch)
-			if err != nil {
-				fmt.Fprintln(stderr, "rollator:", err)
-				return 2
-			}
-			sess = pp
-		}
-		defer closeSession(sess, stderr)
-		r := runner.New(p, sess)
-		record(r, rec, workdir, scratch)
-		start := time.Now()
-		_, err := tui.Run(ctx, r, opts, !*noTimes)
-		if err != nil {
-			fmt.Fprintln(stderr, "rollator:", err)
-		}
-		// Stopped by a signal, or the stepper failed (a terminal that went
-		// away): clean up here, in the shell pane if it's still there.
-		if (err != nil || ctx.Err() != nil) && anyRan(r) && pendingCleanup(r) {
-			fmt.Fprintln(stderr, "rollator: stopped; running cleanup")
-			r.OnStepDone = func(res *runner.StepResult) { printStep(stderr, res) }
-			r.RunCleanup(ctx, opts)
-		}
-		rep = r.Report(opts, start)
-		printSummary(rep, stdout)
-		finish(r, rec, path, stderr)
-		if err != nil && ctx.Err() == nil {
-			return 2
 		}
 	}
 

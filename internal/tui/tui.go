@@ -46,20 +46,21 @@ type model struct {
 	steps []*plan.Step
 	sel   int
 
-	running    string // step id, "" when idle
-	cancel     context.CancelFunc
-	liveDir    string                // the running block's output files
-	liveBlocks []*runner.BlockResult // the running step's finished blocks
-	liveStart  time.Time             // when the running block started
-	liveTime   time.Duration         // and its timeout
-	skew       time.Duration         // added to the running block's age (tests)
-	runLabel   string                // what's running, for the footer
-	stopping   bool                  // ctrl+c sent; waiting for it to stop
-	queue      []*plan.Step          // run-all: what's left
-	quitting   bool                  // running cleanup on the way out
-	signalled  bool                  // got a signal: quit as soon as the shell is free
-	helpTop    int                   // the Help screen's scroll offset
-	frame      int                   // the About screen's animation frame
+	running     string // step id, "" when idle
+	cancel      context.CancelFunc
+	liveDir     string                // the running block's output files
+	liveBlocks  []*runner.BlockResult // the running step's finished blocks
+	liveStart   time.Time             // when the running block started
+	liveTime    time.Duration         // and its timeout
+	skew        time.Duration         // added to the running block's age (tests)
+	runLabel    string                // what's running, for the footer
+	stopping    bool                  // ctrl+c sent; waiting for it to stop
+	queue       []*plan.Step          // run-all: what's left
+	quitting    bool                  // running cleanup on the way out
+	leaveToMenu bool                  // q returns to a directory menu after the cleanup prompt
+	signalled   bool                  // got a signal: quit as soon as the shell is free
+	helpTop     int                   // the Help screen's scroll offset
+	frame       int                   // the About screen's animation frame
 
 	mode       mode
 	notes      textinput.Model
@@ -115,8 +116,9 @@ type (
 // When ctx ends (rollator got SIGINT, SIGTERM or SIGHUP), the stepper
 // interrupts any running step and quits, without running cleanup: the
 // caller does that, in whatever shell still works.
-func Run(ctx context.Context, r *runner.Runner, opts runner.Options, times bool) (*runner.Report, error) {
+func Run(ctx context.Context, r *runner.Runner, opts runner.Options, times, leaveToMenu bool) (*runner.Report, error) {
 	m := newModel(r, opts)
+	m.leaveToMenu = leaveToMenu
 	if !times {
 		m.times = false
 		m.setShellTimes(false)
@@ -159,7 +161,12 @@ func newModel(r *runner.Runner, opts runner.Options) *model {
 	return m
 }
 
-func (m *model) Init() tea.Cmd { return tea.Batch(tick(), m.listen()) }
+func (m *model) Init() tea.Cmd {
+	if m.leaveToMenu {
+		m.msg = "enter: run · n: run, then next · a: run until something needs you · q: back to demos · ?: help"
+	}
+	return tea.Batch(tick(), m.listen())
+}
 
 // listen delivers the next progress message from a running step.
 func (m *model) listen() tea.Cmd { return func() tea.Msg { return <-m.events } }
@@ -317,7 +324,11 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	case "q", "ctrl+c":
 		if len(m.pendingCleanup()) > 0 && m.anyRan() {
 			m.mode = modeQuit
-			m.msg = "Run cleanup before quitting? y: yes · n: no · esc: stay"
+			if m.leaveToMenu {
+				m.msg = "Run cleanup before leaving this demo? y: yes · n: no · esc: stay"
+			} else {
+				m.msg = "Run cleanup before quitting? y: yes · n: no · esc: stay"
+			}
 			m.refresh()
 			return nil
 		}
