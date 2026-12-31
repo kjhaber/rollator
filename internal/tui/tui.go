@@ -92,6 +92,9 @@ type model struct {
 	plain        bool                // NO_COLOR: prose has no ANSI color
 	proseCache   map[proseKey]string // rendered Markdown, per step, width and source
 	proseRenders int                 // cache misses; the view redraws on every tick
+
+	diagram      bool                  // v: draw the demo's diagram above the step
+	diagramCache map[diagramKey]string // drawn diagrams, per source, highlight and width
 }
 
 type (
@@ -322,6 +325,8 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 			m.msg = "interrupting…"
 		case "?":
 			m.mode, m.helpTop = modeHelp, 0
+		case "v":
+			m.toggleDiagram()
 		case "tab", "!":
 			m.focusShell()
 		default:
@@ -420,6 +425,8 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		m.copyCommands(st)
 	case "o":
 		m.openPrinted(st)
+	case "v":
+		m.toggleDiagram()
 	case "t":
 		m.times = !m.times
 		m.setShellTimes(m.times)
@@ -944,6 +951,9 @@ func (m *model) detail(w int) string {
 	}
 	b.WriteString(head + "\n")
 	b.WriteString(dim.Render(fmt.Sprintf("%s:%d · %s", filepath.Base(m.r.Plan.Path), st.Line, st.ID)) + "\n\n")
+	if m.diagram {
+		b.WriteString(m.diagramView(st.ShownDiagrams(m.r.Plan), m.here(st), w))
+	}
 	if st.Description != "" {
 		b.WriteString(m.prose(st.ID, st.Description, w) + "\n")
 	}
@@ -1387,6 +1397,9 @@ func (m *model) introDetail(w int) string {
 	var b strings.Builder
 	b.WriteString(bold.Render("Introduction") + "\n")
 	b.WriteString(dim.Render(filepath.Base(m.r.Plan.Path)) + "\n\n")
+	if m.diagram {
+		b.WriteString(m.diagramView(m.r.Plan.Diagrams, nil, w))
+	}
 	if t := m.r.Plan.Title; t != "" {
 		b.WriteString(bold.Render(wrapTo(t, w)) + "\n\n")
 	}

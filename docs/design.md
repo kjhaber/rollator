@@ -82,6 +82,7 @@ Rules:
 - `excludeFromRunAll=true` (Runme's attribute) keeps slow or costly steps out of `run` unless `--include id` is given.
 - A command fence may set `timeout=`, `signal=` and `interrupt=`, and an `if-fails` fence may follow it: see "Timeouts, stopping, and what to do next".
 - A command fence may name its terminal with `session=` and leave a command running there with `background=true`: see "Named terminal sessions".
+- `mermaid` fences are pictures of the system: in the introduction, the demo's; in a step, that step's own. A command fence's `highlight=` names the nodes its block works on: see "Diagrams".
 - `browser: true` under `rollator:` in the frontmatter runs the browser bridge for the demo's run, so its blocks can drive a tab of the person's browser with `rollator browser`: see "Browser steps".
 - `pages:` under `rollator:` lists page files that name the browser's apps, pages and elements, for `rollator browser` actions to use: see "Names for pages and elements".
 
@@ -308,6 +309,7 @@ A block often holds several commands. `→` moves focus into the step's commands
 | `r` / `R` | run the whole step, with its checks: `r` stays, `R` moves on after a pass |
 | `c` | copy the picked command, or all the step's commands, to the clipboard |
 | `o` | open the last URL or file the step printed (a page, a screenshot) in the browser or viewer |
+| `v` | show or hide the diagram above the step, with the nodes it works on marked (see "Diagrams") |
 | `t` | show or hide timestamps, in the panel and the shell pane's prompt (`--no-times` starts with them hidden) |
 | `a` | run on until something needs a person (a failure or a manual step; unchecked steps don't stop it) |
 | `p` / `f` | pass/fail verdict, with optional notes (recorded in reports) |
@@ -321,6 +323,34 @@ A block often holds several commands. `→` moves focus into the step's commands
 | `?` | the Help screen: every key, grouped by task, with the version and home page. From it, `a` opens About (and a small animation of a man walking with his rollator). `?`, `esc` or `q` closes them; `ctrl+c` still interrupts a running step |
 
 The mouse works too. A click on the Introduction or a step in the list selects it, as `↑`/`↓` would. A click on a command in the detail picks it, as `→` would (on a continuation line, the whole command; on a comment, nothing). A second click on the same command within half a second runs it, as `enter` would. The wheel scrolls the detail, or the Help screen. Clicks do nothing while something runs, or over Help, About, the notes prompt or the cleanup question. The stepper asks for cell-motion mouse reporting, so selecting text takes shift+drag (option+drag in some macOS terminals).
+
+### Diagrams
+
+Commands and prose say what a step does. A picture shows where in the system it happens. A demo draws one with an ordinary `mermaid` fence, which GitHub renders, so the demo still reads as a document:
+
+````markdown
+# Demo: kv
+
+```mermaid
+graph TD
+shell[demo shell] -->|kv| kv[kv.sh]
+shell -->|curl| http[HTTP server]
+kv --> store[(store dir)]
+http --> store
+```
+
+## 5. The store is served over HTTP
+
+```sh {name=http highlight=http,store}
+curl -s "$B/store/greeting"
+```
+````
+
+- **Which diagram.** Mermaid fences in the introduction are the demo's diagram. A step with mermaid fences of its own shows those instead: a sequence diagram of one exchange, say. Several fences show one under another. They leave the prose, as command fences do, so the stepper doesn't show their source. `run`, `exec` and the reports ignore them.
+- **`highlight=`** on a command fence names, separated by commas, the flowchart nodes that block works on: the node ids (`http`), not their labels. A step marks every node its blocks name. With a command picked (`→`), the step marks only that command's block, if the block names any. Each name must appear, as a whole word, in the diagram the step shows, so a typo or a renamed node is a parse error with the file and line. Mermaid isn't parsed beyond that. A highlight in a demo with no diagram is an error too. A manual step has no command fence, so it can't highlight. Give it a diagram of its own if it needs one.
+- **In the stepper**, `v` draws the diagram at the top of the right pane, above the step's prose. It stays on as the selection moves, so the marks follow the steps: a "you are here" through the demo. On the introduction it shows the demo's diagram unmarked. Marked nodes have a bold, coloured label and box, and a caption under the diagram names them (`▸ here: http, store`), which is all `NO_COLOR` keeps. A diagram that doesn't draw (a kind the renderer lacks, a syntax error) shows the renderer's message and the fence's line in its place. `v` in a demo without one says how to add one.
+- **Drawing** is [mermaid-ascii](https://github.com/AlexanderGrooff/mermaid-ascii)'s: flowcharts (`graph`, `flowchart`), sequence diagrams and ER diagrams, in box-drawing characters. Rollator draws boxes without blank rows inside, because a pane is short. Marks work only for flowchart nodes, which the renderer can colour by class: rollator adds a class of its own to the named nodes and reads the drawing back cell by cell, dropping any colours the demo's own `classDef`s give, then marks the box around each marked label. Sequence and ER diagrams draw unmarked. A drawing wider than the pane is drawn again with less room between nodes, and cut at the pane's edge if it still doesn't fit. The renderer's own fitting isn't used: it counts the colour markup as width, and squeezes nodes until edges run over labels.
+- **Not done.** Blinking or animated marks: a terminal offers little more than blinking colours, which would distract more than they help. A browser view (`V`) is planned: see the roadmap.
 
 ### A directory of demos
 
@@ -367,6 +397,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
 | Prose in the stepper | glamour, on lipgloss v2, cached per step and width | display only; `NO_COLOR` and a failed render keep readable text in the pane |
 | Manual steps | no syntax: a step without commands is manual; one with commands but no checks is unchecked | existing prose demos work as is |
 | Browser steps | `rollator browser` actions in command blocks, done by a userscript in the person's own browser through a bridge rollator runs | WebDriver (Selenium, geckodriver), the Chrome DevTools protocol and Playwright each start or attach to a browser launched for automation: Firefox must be started with `--marionette`, and Chrome 136 and later refuse remote debugging of the default profile. None of them reach the browser the person already has open, and they control the whole browser, where a userscript's `` limits it to the demo's sites. The userscript works in any browser with a userscript manager |
+| Diagrams | `mermaid` fences, drawn as text in the stepper by mermaid-ascii; `highlight=` on command fences marks flowchart nodes | GitHub renders mermaid, so the demo stays a document; the person stays in the terminal; the highlight sits on the block that does the work, so a picked command marks its own nodes |
 | Names for browser elements | page files in JSON or YAML, with a JSON Schema; names resolved by `rollator browser`, the page checked by the userscript | data can be checked before a run and by editors; a scripting language (page objects as classes) would make rollator a test framework, which it isn't. Bare `Page.Element` names read better in a demo than a prefix would; a name's first part must be a known app or page, so CSS selectors keep working |
 
 ## Open questions
@@ -399,4 +430,5 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
    - Done: a Markdown report (`--report-md`) that is short enough to paste into a coding agent's prompt (see "Reports").
    - A skill or format reference that teaches agents to write demos.
    - Converting more real hand-written demos, to see the format against real walkthroughs.
-4. **Browser steps:** done: `browser: true`, `rollator browser` actions through a userscript and a local bridge, and `o` to open what a step printed (see "Browser steps"). Done: page files that name apps, pages and elements (see "Names for pages and elements"). Later, perhaps: asking for the environment in the stepper, and checking a demo's names against its page files before it runs. Next: check the userscript in Chrome and under Violentmonkey (open question 7).
+4. **Diagrams:** done: `mermaid` fences drawn in the stepper with `v`, and `highlight=` to mark where each step works (see "Diagrams"). Next: `V` to open the diagram in the browser, drawn by Mermaid itself and kept in step with the stepper's selection, as editors' live Markdown previews are. Later, perhaps: marks for sequence diagram participants and messages, highlights for manual steps, and the step's prose in the same browser view.
+5. **Browser steps:** done: `browser: true`, `rollator browser` actions through a userscript and a local bridge, and `o` to open what a step printed (see "Browser steps"). Done: page files that name apps, pages and elements (see "Names for pages and elements"). Later, perhaps: asking for the environment in the stepper, and checking a demo's names against its page files before it runs. Next: check the userscript in Chrome and under Violentmonkey (open question 7).

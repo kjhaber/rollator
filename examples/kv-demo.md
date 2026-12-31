@@ -9,6 +9,17 @@ rollator:
 
 Needs: `bash`, `jq`, `curl`, `python3`. Run it from the rollator repo root: `rollator step examples/kv-demo.md`.
 
+The pieces, which the stepper draws with `v`, marking the ones each step works on:
+
+```mermaid
+graph TD
+shell[demo shell] -->|kv| kv[kv.sh]
+shell -->|curl| http[HTTP server]
+kv --> store[(store dir)]
+http --> store
+http --> log[http.log]
+```
+
 ## Setup
 
 A scratch directory, `kv` on the PATH, a token kept in a file, and an HTTP server on a free port. Running Setup again first tidies up after the last run.
@@ -40,7 +51,7 @@ No port in `$T/http.log` means the server didn't start. Is `python3` on the PATH
 
 `kv set` confirms each write, and `kv get` prints the value back.
 
-```sh {name=set-get}
+```sh {name=set-get highlight=kv,store}
 kv set greeting "hello, world"
 kv set colour teal
 kv get greeting
@@ -56,7 +67,7 @@ hello, world
 
 `kv list` prints one JSON object: how many keys there are, and their names in order.
 
-```sh {name=list}
+```sh {name=list highlight=kv}
 kv list
 ```
 
@@ -69,7 +80,7 @@ stdout jq '.keys == ["colour", "greeting"]'
 
 `kv get` on a key that doesn't exist exits 1, says why on stderr, and prints nothing on stdout.
 
-```sh {name=missing}
+```sh {name=missing highlight=kv}
 kv get nope
 ```
 
@@ -83,7 +94,7 @@ stdout == ""
 
 `kv stats` names the store's path and prints a timestamp, both of which change from run to run. In the snapshot, `[..]` matches any text within a line, and a line of just `...` matches any number of lines (here, one line per key).
 
-```sh {name=stats}
+```sh {name=stats highlight=kv,store}
 kv stats
 ```
 
@@ -102,7 +113,7 @@ line 1 matches /^store: \//
 
 A value set with `kv` can be fetched from the running server, and a missing key returns 404.
 
-```sh {name=http}
+```sh {name=http highlight=http,store}
 curl -s "$B/store/greeting"; echo
 curl -s -o /dev/null -w "missing: %{http_code}\n" "$B/store/nope"
 echo "browse: $B/store/"
@@ -122,7 +133,7 @@ The server isn't answering. Is it still running? `kill -0 "$HTTP_PID"` says; Set
 
 `tail -f` runs until someone stops it. `{interrupt=1s}` presses Ctrl-C after a second, as a person would once they'd seen enough, and the exit status Ctrl-C causes doesn't count against the step.
 
-```sh {name=log interrupt=1s}
+```sh {name=log interrupt=1s highlight=log}
 tail -f "$T/http.log"
 ```
 

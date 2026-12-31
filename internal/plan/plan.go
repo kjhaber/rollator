@@ -3,7 +3,10 @@
 // fences check the command before them.
 package plan
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // Kind says where a step sits in a run.
 type Kind int
@@ -24,11 +27,12 @@ type Meta struct {
 
 // Plan is a parsed demo.
 type Plan struct {
-	Path  string
-	Title string
-	Intro string // Markdown between the title and the first step
-	Meta  Meta
-	Steps []*Step
+	Path     string
+	Title    string
+	Intro    string // Markdown between the title and the first step
+	Meta     Meta
+	Steps    []*Step
+	Diagrams []Diagram // mermaid fences in the introduction: the demo's picture
 }
 
 // Step is one ## section of the demo.
@@ -39,8 +43,9 @@ type Step struct {
 	Kind              Kind
 	Description       string // the section's Markdown, minus its command/expect/assert fences
 	Blocks            []*Block
-	ExcludeFromRunAll bool // Runme's attribute: skipped by `run` unless asked for
-	Line              int  // 1-based line of the heading
+	Diagrams          []Diagram // its own mermaid fences, shown in place of the demo's
+	ExcludeFromRunAll bool      // Runme's attribute: skipped by `run` unless asked for
+	Line              int       // 1-based line of the heading
 }
 
 // Automated reports whether the step has something to run. A step without
@@ -64,6 +69,7 @@ type Block struct {
 	Session    string        // {session=…}: which persistent shell runs it; empty is the default
 	Background bool          // {background=true}: start it and don't wait; the session stays busy
 	IfFails    []Guidance    // what to do when it fails: if-fails fences after it
+	Highlight  []string      // {highlight=a,b}: the diagram's nodes this block works on
 }
 
 // Expect is an expected-output snapshot.
@@ -103,4 +109,32 @@ func (b *Block) Guidance(timedOut bool) string {
 		}
 	}
 	return general
+}
+
+// Diagram is a mermaid fence: a picture of the system, for the stepper's v.
+type Diagram struct {
+	Source string
+	Line   int // 1-based line of the opening fence
+}
+
+// ShownDiagrams is what the stepper draws for the step: its own diagrams,
+// else the demo's.
+func (s *Step) ShownDiagrams(p *Plan) []Diagram {
+	if len(s.Diagrams) > 0 {
+		return s.Diagrams
+	}
+	return p.Diagrams
+}
+
+// Highlight is the nodes the step's blocks name, in order, each once.
+func (s *Step) Highlight() []string {
+	var out []string
+	for _, b := range s.Blocks {
+		for _, n := range b.Highlight {
+			if !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
 }

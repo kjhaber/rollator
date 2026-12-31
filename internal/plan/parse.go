@@ -115,12 +115,22 @@ func Parse(path string, src []byte) (*Plan, error) {
 				if err := stopAttrs(lastBlock); err != nil {
 					return nil, fmt.Errorf("%s:%d: %w", path, lineNo, err)
 				}
+				if err := highlightAttr(lastBlock); err != nil {
+					return nil, fmt.Errorf("%s:%d: %w", path, lineNo, err)
+				}
 				cur.Blocks = append(cur.Blocks, lastBlock)
 				if len(cur.Blocks) == 1 && attrs["name"] != "" {
 					cur.Name = attrs["name"]
 				}
 				if attrs["excludeFromRunAll"] == "true" {
 					cur.ExcludeFromRunAll = true
+				}
+			case lang == "mermaid":
+				d := Diagram{Source: code, Line: lineNo}
+				if cur == nil {
+					p.Diagrams = append(p.Diagrams, d)
+				} else {
+					cur.Diagrams = append(cur.Diagrams, d)
 				}
 			case lang == "if-fails":
 				if lastBlock == nil {
@@ -173,6 +183,9 @@ func Parse(path string, src []byte) (*Plan, error) {
 	}
 	flush()
 	p.Intro = strings.TrimSpace(intro.String())
+	if err := checkHighlights(p); err != nil {
+		return nil, err
+	}
 
 	assignIDs(p.Steps)
 	return p, nil
@@ -324,6 +337,45 @@ func (p *Plan) Find(ref string) *Step {
 		for _, s := range p.Steps {
 			if match(s) {
 				return s
+			}
+		}
+	}
+	return nil
+}
+
+var nodeNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// highlightAttr reads {highlight=a,b}: node names, separated by commas.
+func highlightAttr(b *Block) error {
+	v, ok := b.Attrs["highlight"]
+	if !ok {
+		return nil
+	}
+	for n := range strings.SplitSeq(v, ",") {
+		n = strings.TrimSpace(n)
+		if !nodeNameRe.MatchString(n) {
+			return fmt.Errorf("highlight=%q: want node names separated by commas, such as highlight=server,store", v)
+		}
+		b.Highlight = append(b.Highlight, n)
+	}
+	return nil
+}
+
+// checkHighlights makes sure each highlight names a node of the diagram
+// its step shows. Mermaid isn't parsed here: a name must appear in the
+// diagram's source as a whole word, which catches typos and renames.
+func checkHighlights(p *Plan) error {
+	for _, s := range p.Steps {
+		shown := s.ShownDiagrams(p)
+		for _, b := range s.Blocks {
+			for _, n := range b.Highlight {
+				if len(shown) == 0 {
+					return fmt.Errorf("%s:%d: highlight=%s: the demo has no mermaid diagram to highlight", p.Path, b.Line, n)
+				}
+				word := regexp.MustCompile(`(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(n) + `($|[^A-Za-z0-9_-])`)
+				if !slices.ContainsFunc(shown, func(d Diagram) bool { return word.MatchString(d.Source) }) {
+					return fmt.Errorf("%s:%d: highlight=%s: the diagram at line %d has no node %q", p.Path, b.Line, n, shown[0].Line, n)
+				}
 			}
 		}
 	}

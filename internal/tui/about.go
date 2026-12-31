@@ -48,6 +48,7 @@ var helpSections = []struct {
 		{"u", "accept the output as the step's expected snapshot"},
 		{"c", "copy the picked command, or the step's commands"},
 		{"o", "open the last URL or file the step printed (a page, a screenshot)"},
+		{"v", "show or hide the demo's diagram, with what the step works on marked"},
 		{"t", "show or hide timestamps"},
 	}},
 	{"Other", [][2]string{
