@@ -5,12 +5,34 @@ on:
     tags:
       - "v*"
 
-permissions:
-  contents: write
-
 jobs:
-  release:
+  # The whole suite runs on the tagged commit first; nothing is published
+  # unless it passes. tmux is installed so the end-to-end tests run instead
+  # of skipping. bash 5, python3, jq and curl come with the runner.
+  test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TERM: xterm-256color
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install tmux
+        run: sudo apt-get update && sudo apt-get install -y tmux
+
+      - name: Test
+        run: make all
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:

@@ -353,7 +353,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
 | Decision | Choice | Why |
 |---|---|---|
 | Language/stack | Go, Bubble Tea v2, lipgloss, gojq, yaml.v3 | single binary; same stack as Runme |
-| Releases | git tag `v*` builds binaries and updates the Homebrew formula | `brew install` of a tagged binary; `--version` is the formula test |
+| Releases | git tag `v*` runs `make all`, then, if it passes, builds binaries and updates the Homebrew formula | `brew install` of a tagged binary; `--version` is the formula test |
 | Command language | bash only | simplicity; real test suites cover the rest |
 | State between steps | one persistent bash per session, one session unless a fence names another | matches how demos are written and run by hand; a second terminal does not inherit what the first one typed (see "Named terminal sessions") |
 | Checks | `expect` snapshot + `assert` one-liners | snapshot for the common case, one-liners for JSON and unordered output |

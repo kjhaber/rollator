@@ -10,7 +10,7 @@ A demo is ordinary Markdown. Its `#` heading is the title, and the prose under i
 brew install kjhaber/tap/rollator
 ```
 
-Or build from source (Go 1.26 or later): `make build` writes `bin/rollator`. A release is a git tag `v*`; GitHub Actions then builds the binaries and updates the Homebrew formula.
+Or build from source (Go 1.26 or later): `make build` writes `bin/rollator`. A release is a git tag `v*`; GitHub Actions then runs `make all` on that commit and, only if it passes, builds the binaries and updates the Homebrew formula.
 
 ```sh
 make all                                    # vet, test (end-to-end tests need tmux), build bin/rollator
