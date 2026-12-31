@@ -22,6 +22,7 @@ bin/rollator run --report-json r.json DEMO.md   # headless; exit 1 when a check 
 bin/rollator run --update DEMO.md            # rewrite the expect blocks that failed with the actual output
 bin/rollator cleanup DEMO.md                # run the cleanup of an earlier run that was killed first
 bin/rollator exec --step setup DEMO.md      # print that step's commands; eval them in this shell
+bin/rollator browser userscript > rollator.user.js   # the userscript for browser demos (see below)
 bin/rollator --version                      # print the version
 ```
 
@@ -53,10 +54,25 @@ See [docs/design.md](docs/design.md) for the format, architecture and what the p
 
 Status: prototype.
 
-In the stepper: `enter` runs a step and stays on it so you can read the result, while `n` (or `shift+enter`, in terminals that report it) runs it and moves on to the next step once it passes. `a` keeps going until something needs you. `→` picks single commands (`enter` runs just that one, `n` runs it and picks the next), `r`/`R` run the whole step (staying, or moving on), `c` copies, and `t` shows or hides timestamps. `p`/`f` record your verdict with notes, `u` accepts the output as the expected snapshot, `tab` jumps to the shell pane for the selected block's session, `K` kills a command that Ctrl-C didn't stop, and `?` opens a Help screen with every key, and `a` there shows About.
+In the stepper: `enter` runs a step and stays on it so you can read the result, while `n` (or `shift+enter`, in terminals that report it) runs it and moves on to the next step once it passes. `a` keeps going until something needs you. `→` picks single commands (`enter` runs just that one, `n` runs it and picks the next), `r`/`R` run the whole step (staying, or moving on), `c` copies, `o` opens the last URL or file the step printed, and `t` shows or hides timestamps. `p`/`f` record your verdict with notes, `u` accepts the output as the expected snapshot, `tab` jumps to the shell pane for the selected block's session, `K` kills a command that Ctrl-C didn't stop, and `?` opens a Help screen with every key, and `a` there shows About.
 
 Every command has a timeout: 15s unless the block (`{timeout=2m}`), `--timeout` or the demo says otherwise. `rollator run` stops a command at its timeout with Ctrl-C (or the block's `{signal=…}`). If that doesn't stop it, rollator says which process is left and how to kill it, and doesn't kill it itself. The stepper counts down to the timeout and leaves stopping to you. `{interrupt=1s}` presses Ctrl-C for the demo, for commands like `tail -f`. An `if-fails` fence after a command says what to do when it fails, and `if-fails timeout` when it times out. In the stepper, a step's prose and that guidance are rendered as Markdown (bold, code, lists, links), wrapped to the pane; `rollator run` shows the guidance as written. There are no automatic retries: to wait for something, use a command that waits, and its timeout bounds it.
 
 Stopping a run never skips its cleanup. Ctrl-C, `kill` and closing the terminal all interrupt the running block and then run the demo's Cleanup (a second signal exits at once). If rollator is killed outright, the next `rollator step` offers to run the old run's cleanup, `rollator run` says so, and `rollator cleanup DEMO.md` runs it.
+
+## Demos in your own browser
+
+A demo whose frontmatter says `browser: true` under `rollator:` can drive a tab of your everyday browser (Firefox, Chrome, any browser with a userscript manager). Its blocks call `rollator browser` actions, so the stepper shows each one before it runs:
+
+```sh
+rollator browser goto "$B/" --timeout 25s   # with no tab connected, opens the page in your default browser
+rollator browser type '#name' 'Ada'
+rollator browser click '#greet'
+rollator browser text '#out'                # prints it, for expect and assert blocks
+```
+
+The actions are `goto`, `url`, `title`, `click`, `type`, `wait`, `text`, `html`, `count` and `eval` (`rollator browser help` lists them). One fails with exit 1 and says why. While the demo runs, rollator serves a bridge on 127.0.0.1 (port 47390; `ROLLATOR_BROWSER_PORT` changes it). A userscript in the browser talks to the bridge and runs each action in the page. Install it once: `rollator browser userscript > rollator.user.js`, then import that file into Tampermonkey (Utilities → Import from file) or Violentmonkey. It runs only on the pages its `@match` lines allow: localhost and 127.0.0.1 by default, or `--match 'https://staging.example.com/*'` (repeatable). It holds a token from rollator's state directory, so web pages can't use the bridge. Actions go to the tab the demo last used, or else the one you focused last.
+
+`examples/browser-demo.md` shows it end to end. The userscript can't take screenshots: for those, call a browser tool such as `playwright-cli` from a block. `o` opens the file path it prints, as it opens URLs. `ROLLATOR_OPEN` replaces the desktop's `open`/`xdg-open` for both.
 
 License: MIT (see [LICENSE](LICENSE)).

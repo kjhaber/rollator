@@ -22,6 +22,7 @@ import (
 	"github.com/aymanbagabas/go-osc52/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/kjhaber/rollator/internal/browser"
 	"github.com/kjhaber/rollator/internal/plan"
 	"github.com/kjhaber/rollator/internal/runner"
 	"github.com/kjhaber/rollator/internal/shell"
@@ -71,6 +72,7 @@ type model struct {
 	followTail bool
 
 	copy func(string) error // to the clipboard; tests replace it
+	open func(string) error // a URL or file, in the desktop's browser or viewer; tests replace it
 
 	focus      focus
 	cmd        int        // selected command, across the step's blocks
@@ -146,7 +148,7 @@ func newModel(r *runner.Runner, opts runner.Options) *model {
 	ti := textinput.New()
 	ti.Placeholder = "notes (enter to save, esc to cancel)"
 	ti.CharLimit = 2000
-	m := &model{r: r, opts: opts, start: time.Now(), events: make(chan tea.Msg, 64), steps: r.Order(), notes: ti, vp: viewport.New(viewport.WithWidth(80), viewport.WithHeight(20)), copy: copyToClipboard, times: true}
+	m := &model{r: r, opts: opts, start: time.Now(), events: make(chan tea.Msg, 64), steps: r.Order(), notes: ti, vp: viewport.New(viewport.WithWidth(80), viewport.WithHeight(20)), copy: copyToClipboard, open: browser.SystemOpen, times: true}
 	m.setShellTimes = func(on bool) {
 		r.EachSession(func(_ string, s shell.Session) {
 			ts, ok := s.(interface {
@@ -388,6 +390,8 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.run(st)
 	case "c":
 		m.copyCommands(st)
+	case "o":
+		m.openPrinted(st)
 	case "t":
 		m.times = !m.times
 		m.setShellTimes(m.times)
@@ -1133,6 +1137,73 @@ func (m *model) copyCommands(st *plan.Step) {
 	}
 	n := strings.Count(text, "\n") + 1
 	m.msg = fmt.Sprintf("copied %d line%s to the clipboard", n, map[bool]string{true: "", false: "s"}[n == 1])
+}
+
+// openPrinted opens the last URL, or path of a file that exists, in what
+// the step printed: the single command's output while it's shown under
+// its block, else the step's. Say, a screenshot a browser tool saved, or
+// the page a step says to browse.
+func (m *model) openPrinted(st *plan.Step) {
+	var outs []string
+	if r := m.cmdRun; r != nil && r.step == st.ID {
+		outs = append(outs, r.br.Stdout, r.br.Stderr)
+	} else if res := m.r.Results[st.ID]; res != nil {
+		for _, b := range res.Blocks {
+			outs = append(outs, b.Stdout, b.Stderr)
+		}
+	}
+	target := ""
+	for i := len(outs) - 1; i >= 0 && target == ""; i-- {
+		target = lastTarget(outs[i])
+	}
+	if target == "" {
+		m.msg = "nothing to open: the step's output has no URL or file path (run it first?)"
+		return
+	}
+	if err := m.open(target); err != nil {
+		m.msg = "open failed: " + err.Error()
+		return
+	}
+	m.msg = "opened " + target
+}
+
+// lastTarget is the last http(s) URL, or absolute path of a file that
+// exists, in text. Quotes, brackets and trailing punctuation around it
+// don't count.
+func lastTarget(text string) string {
+	words := strings.Fields(text)
+	for i := len(words) - 1; i >= 0; i-- {
+		w := trimTarget(words[i])
+		if strings.HasPrefix(w, "http://") || strings.HasPrefix(w, "https://") {
+			return w
+		}
+		if filepath.IsAbs(w) {
+			if fi, err := os.Stat(w); err == nil && !fi.IsDir() {
+				return w
+			}
+		}
+	}
+	return ""
+}
+
+// trimTarget takes quotes and punctuation off the ends of a word, keeping
+// a closing bracket that closes one inside it: (http://x/a_(b)) is
+// http://x/a_(b), and ?t=[REDACTED:TOK] keeps its ].
+func trimTarget(w string) string {
+	w = strings.TrimLeft(w, "\"'([<{`")
+	pairs := map[byte]byte{')': '(', ']': '[', '>': '<', '}': '{'}
+	for w != "" {
+		c := w[len(w)-1]
+		if open, ok := pairs[c]; ok {
+			if strings.Count(w, string(open)) >= strings.Count(w, string(c)) {
+				break
+			}
+		} else if !strings.ContainsRune("\"'.,;:!?`", rune(c)) {
+			break
+		}
+		w = w[:len(w)-1]
+	}
+	return w
 }
 
 // copyToClipboard is the default for model.copy: the system clipboard

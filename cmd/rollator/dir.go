@@ -153,6 +153,14 @@ func stepDir(path string, cfg dirConfig, stdout, stderr io.Writer) int {
 func stepFile(ctx context.Context, p *plan.Plan, path string, opts runner.Options, workdir string, noTmux, times, leaveToMenu bool, store *state.Store, scratches *[]string, stdout, stderr io.Writer) (*runner.Report, error) {
 	abs, _ := filepath.Abs(path)
 	orphans(store, p, abs, path, "step", opts, stdout, stderr)
+	if p.Meta.Browser {
+		stop, err := runBridge()
+		if err != nil {
+			fmt.Fprintln(stderr, "rollator:", err)
+			return nil, err
+		}
+		defer stop()
+	}
 	scratch, err := os.MkdirTemp("", "rollator-")
 	if err != nil {
 		fmt.Fprintln(stderr, "rollator:", err)

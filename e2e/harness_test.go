@@ -66,11 +66,12 @@ type term struct {
 	t        *testing.T
 	sock     string // tmux -L socket name
 	conf     string
-	tmp      string // TMPDIR for rollator and the plan: must end empty
-	state    string // ROLLATOR_STATE_DIR: must end with no run records
-	ui       string // the current rollator's pane
-	planPath string // the plan start ran
-	shell    string // the shell pane it opened below, if any
+	tmp      string   // TMPDIR for rollator and the plan: must end empty
+	state    string   // ROLLATOR_STATE_DIR: must end with no run records
+	ui       string   // the current rollator's pane
+	planPath string   // the plan start ran
+	shell    string   // the shell pane it opened below, if any
+	env      []string // more NAME=value for rollator, from the test
 }
 
 // newTerm starts the private tmux server.
@@ -101,8 +102,12 @@ func newTerm(t *testing.T) *term {
 // and makes it the current rollator. It doesn't wait for anything.
 func (x *term) launch(args ...string) {
 	x.t.Helper()
-	cmd := append([]string{"new-window", "-d", "-P", "-F", "#{pane_id}", "-c", repoRoot,
-		"-e", "TMPDIR=" + x.tmp, "-e", "ROLLATOR_STATE_DIR=" + x.state, "--", bin}, args...)
+	cmd := []string{"new-window", "-d", "-P", "-F", "#{pane_id}", "-c", repoRoot,
+		"-e", "TMPDIR=" + x.tmp, "-e", "ROLLATOR_STATE_DIR=" + x.state}
+	for _, kv := range x.env {
+		cmd = append(cmd, "-e", kv)
+	}
+	cmd = append(append(cmd, "--", bin), args...)
 	x.ui, x.shell = strings.TrimSpace(x.must(cmd...)), ""
 }
 

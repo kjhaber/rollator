@@ -18,6 +18,7 @@ const (
 type Meta struct {
 	Timeout string   `yaml:"timeout"` // per command block, e.g. "60s"
 	Redact  []string `yaml:"redact"`  // shell variables whose values are masked in output and reports
+	Browser bool     `yaml:"browser"` // run the browser bridge, for `rollator browser` actions
 }
 
 // Plan is a parsed demo.

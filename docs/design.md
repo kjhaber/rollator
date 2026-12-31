@@ -81,6 +81,7 @@ Rules:
 - `excludeFromRunAll=true` (Runme's attribute) keeps slow or costly steps out of `run` unless `--include id` is given.
 - A command fence may set `timeout=`, `signal=` and `interrupt=`, and an `if-fails` fence may follow it: see "Timeouts, stopping, and what to do next".
 - A command fence may name its terminal with `session=` and leave a command running there with `background=true`: see "Named terminal sessions".
+- `browser: true` under `rollator:` in the frontmatter runs the browser bridge for the demo's run, so its blocks can drive a tab of the person's browser with `rollator browser`: see "Browser steps".
 
 ### Assertions
 
@@ -154,15 +155,41 @@ eval "$(rollator exec DEMO.md --step setup)"
 
 `rollator completion bash`, `zsh` or `fish` prints a completion script for subcommands, flags, `.md` files, and step ids and names after `--step` and `--include`. The script asks `rollator __complete-steps DEMO.md`, which prints one line per id and, when the name differs, per name: the word, a tab, and the step's title. That helper is not listed in `--help`.
 
+### Browser steps
+
+A browser step is an ordinary step whose commands call `rollator browser ACTION`. The stepper shows each action before it runs, as with any command, and checks read what the actions print. That is the point for review: a person sees exactly what will happen in their browser next, instead of letting an agent drive it unseen.
+
+```sh
+rollator browser goto "$B/" --timeout 25s   # URL; with no tab connected, opens it in the default browser
+rollator browser type '#name' 'Ada'         # SELECTOR TEXT: sets the value, then input and change events
+rollator browser click '#greet'
+rollator browser wait '#out'                # SELECTOR: until something matches
+rollator browser text '#out'                # also: url, title, html SELECTOR, count SELECTOR, eval JS
+```
+
+- **It drives the person's own browser**, signed in as they are, through a userscript (Tampermonkey, Violentmonkey) that `rollator browser userscript` prints. The userscript runs only on the pages its `@match` lines allow (by default `http://localhost/*` and `http://127.0.0.1/*`; `--match` replaces them). That scope is the reason for a userscript rather than WebDriver: see Decisions.
+- **The bridge.** While a demo with `browser: true` runs (`run`, or `step`, including a demo opened from a directory's menu), rollator serves HTTP on 127.0.0.1, port 47390 unless `ROLLATOR_BROWSER_PORT` says otherwise. The userscript has the port built in. Rollator gives the demo's shell `ROLLATOR_BROWSER` (the bridge's address) and puts its own directory first on `PATH`, so `rollator browser` in a block is the same rollator. A port already in use is an error before anything runs.
+- **The token.** Every request carries a token from `browser-token` in rollator's state directory (0600; made on first use and built into the userscript). The bridge sends no CORS headers, so a web page can neither read its answers nor, without the token, send it actions. Removing the file and reinstalling the userscript replaces it.
+- **Tabs.** The userscript long-polls the bridge from every matching tab. An action goes to the tab the last one ran in while that tab is connected, else the tab focused last. With none connected, `goto` opens its URL with the desktop's opener and waits for the tab to connect, and other actions wait, then fail with what to do.
+- **Navigation.** `goto`, and a `click` that starts a navigation (seen through the Navigation API, or `beforeunload`), finish once the same tab polls again from the new page. A page on another origin comes back as a new tab id, because the userscript keeps the tab's id in `sessionStorage`; it takes over. A page outside `@match` never comes back, and the action says to check `@match`. Any other action that the page leaves before answering fails.
+- **Failing and stopping.** An action that fails (no element matches, the page threw) exits 1 with the reason on stderr, so `exit` and `stderr` asserts see it. `--timeout` (default 10s, anywhere among the arguments) bounds each action, below the block's own timeout, so the action's message comes before a timeout does. Ctrl-C stops the `rollator browser` process; an action no tab had taken yet is dropped. The bridge itself never retries.
+- **`eval`** runs in the page's own window (`unsafeWindow`), so it sees the page's globals, and prints the result as JSON, awaiting a promise. A page whose Content Security Policy forbids `eval` refuses it.
+- **Limits.** The userscript can't take screenshots or act outside `@match`. For screenshots, call a browser tool such as `playwright-cli` from a block, and `o` in the stepper opens the file it prints.
+
+`o` opens the last `http(s)` URL, or absolute path of a file that exists, in the selected step's output (the single command's output while it's shown), with `$ROLLATOR_OPEN` if set, else `open` or `xdg-open`. It works on the redacted output, so a secret in a URL never reaches the browser.
+
+The tests run the real userscript in headless Firefox and Chrome, whichever are installed (`ROLLATOR_SKIP_BROWSER` skips them). Headless browsers have no userscript manager, so the test pages load the userscript after a small stand-in for `GM_xmlhttpRequest`, and the e2e suite runs `examples/browser-demo.md` that way through the built binary.
+
 ## Architecture
 
 ```
-cmd/rollator        CLI: step | run | list | cleanup | exec | completion | --version; a directory menu for step and list; flags; signals; text output
+cmd/rollator        CLI: step | run | list | cleanup | exec | completion | browser | --version; a directory menu for step and list; flags; signals; text output
 internal/plan       line-based parser of a demo (headings + fences, exact line numbers) and AcceptExpect rewriting
 internal/check      expect snapshots (wildcards, diff) and assert one-liners (gojq)
 internal/shell      Session: one persistent bash per named session; Pipe (headless) and Tmux (visible pane) backends
 internal/runner     step order, checks per block, statuses, redaction, verdicts, JSON/JUnit reports
 internal/state      records of runs in progress, for cleaning up after one that was killed
+internal/browser    the browser bridge (HTTP on 127.0.0.1), its client, and the userscript it serves actions to
 internal/tui        Bubble Tea stepper (tests: teatest, golden layout in testdata/)
 e2e                 the built binary in a private tmux server, driven with real keys
 ```
@@ -247,6 +274,7 @@ A block often holds several commands. `→` moves focus into the step's commands
 | `→` / `←` | pick individual commands in the step (`↑`/`↓` move between them), or go back to the step list |
 | `r` / `R` | run the whole step, with its checks: `r` stays, `R` moves on after a pass |
 | `c` | copy the picked command, or all the step's commands, to the clipboard |
+| `o` | open the last URL or file the step printed (a page, a screenshot) in the browser or viewer |
 | `t` | show or hide timestamps, in the panel and the shell pane's prompt (`--no-times` starts with them hidden) |
 | `a` | run on until something needs a person (a failure or a manual step; unchecked steps don't stop it) |
 | `p` / `f` | pass/fail verdict, with optional notes (recorded in reports) |
@@ -300,6 +328,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
 | Parser | line-based scanner | exact line numbers; the format needs only headings and fences |
 | Prose in the stepper | glamour, on lipgloss v2, cached per step and width | display only; `NO_COLOR` and a failed render keep readable text in the pane |
 | Manual steps | no syntax: a step without commands is manual; one with commands but no checks is unchecked | existing prose demos work as is |
+| Browser steps | `rollator browser` actions in command blocks, done by a userscript in the person's own browser through a bridge rollator runs | WebDriver (Selenium, geckodriver), the Chrome DevTools protocol and Playwright each start or attach to a browser launched for automation: Firefox must be started with `--marionette`, and Chrome 136 and later refuse remote debugging of the default profile. None of them reach the browser the person already has open, and they control the whole browser, where a userscript's `` limits it to the demo's sites. The userscript works in any browser with a userscript manager |
 
 ## Open questions
 
@@ -307,8 +336,9 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
 2. **Should `u` rewrite the demo in place, or write a patch for review?** Settled: in place. git shows the diff.
 3. **Retry semantics:** settled: no automatic retries (see trial finding 4).
 4. **Bubble Tea v1 or v2?** Settled: v2, for `shift+enter` (it reads the kitty keyboard protocol). Its renderer redraws only changed cells, so the TUI tests read the screen through a snapshot message instead of searching the output stream.
-5. **Browser steps:** prototype them as shell steps that call `playwright-cli` or `agent-browser` (both keep a browser open between calls), plus a manual verdict. Add an `o` key to open a screenshot or URL that the step prints.
+5. **Browser steps:** settled: `rollator browser` actions done by a userscript in the person's own browser (see "Browser steps"). Tools that keep their own browser open between calls (`playwright-cli`, `agent-browser`) still work from ordinary blocks, and `o` opens a screenshot or URL a step prints.
 6. **A step that points at another demo file.** A walkthrough might want to hand the person to a different file ("now open the auth demo") instead of only listing a directory and letting them pick. That is a separate feature: it would have to say which file, whether that demo gets a fresh shell, and how cleanup of the caller and the callee fit together. Not built. Choosing a file from `rollator step DIR` is the way to open another demo for now.
+7. **The userscript under a real userscript manager:** the automated tests run it in headless browsers with a stand-in for `GM_xmlhttpRequest`, not inside Tampermonkey or Violentmonkey. By hand, `examples/browser-demo.md` runs in Firefox with Tampermonkey, `eval` of a page global included. Still to check: Chrome and Violentmonkey, and whether Firefox's matching honours `@match http://localhost/*` for every port, as Chrome's does (the example uses 127.0.0.1).
 
 ## Roadmap from here
 
@@ -329,4 +359,4 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
    - A Markdown report (`--report-md`) that is short enough to paste into a coding agent's prompt.
    - A skill or format reference that teaches agents to write demos.
    - Converting more real hand-written demos, to see the format against real walkthroughs.
-4. **Browser steps,** as in open question 5.
+4. **Browser steps:** done: `browser: true`, `rollator browser` actions through a userscript and a local bridge, and `o` to open what a step printed (see "Browser steps"). Next: check the userscript in Chrome and under Violentmonkey (open question 7).

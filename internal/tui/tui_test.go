@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"io"
 	"os"
@@ -62,6 +63,7 @@ func startWith(t *testing.T, src string, adjust func(*model)) *harness {
 	h := &harness{t: t, r: r, path: path, dir: dir}
 	m := newModel(r, runner.Options{Timeout: 20 * time.Second})
 	m.copy = func(string) error { return nil } // never touch the real clipboard
+	m.open = func(string) error { return nil } // nor open a real browser
 	if adjust != nil {
 		adjust(m)
 	}
@@ -924,4 +926,109 @@ func TestIfFailsRendersMarkdown(t *testing.T) {
 		t.Fatalf("if-fails kept the code span raw:\n%s", s)
 	}
 	h.quit()
+}
+
+// o opens the last URL or existing file the step printed: a single
+// command's output while it's shown, else the step's.
+func TestOpenPrintedTarget(t *testing.T) {
+	shot := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(shot, []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src := "# x\n\n## 1. Prints\n\n```sh\necho 'see http://127.0.0.1:8000/a, then'\necho \"saved " + shot + "\"\n```\n\n" +
+		"## 2. Url only\n\n```sh\necho 'browse: http://127.0.0.1:9/x/'\necho 'not this: /no/such/file.png'\n```\n\n" +
+		"## 3. Nothing\n\n```sh\necho plain\n```\n"
+	var opened []string
+	h := startWith(t, src, func(m *model) {
+		m.open = func(s string) error { opened = append(opened, s); return nil }
+	})
+	h.wait("enter: run")
+	h.key("o")
+	h.wait("nothing to open")
+	h.key("l", "enter") // just the first command
+	h.wait("ran the selected command")
+	h.key("o")
+	h.wait("opened http://127.0.0.1:8000/a")
+	h.key("r") // the whole step
+	h.wait("1 unchecked")
+	h.key("o")
+	h.wait("opened " + shot)
+	h.key("esc", "down", "enter")
+	h.wait("2 unchecked")
+	h.key("o")
+	h.wait("opened http://127.0.0.1:9/x/")
+	h.key("down", "enter")
+	h.wait("3 unchecked")
+	h.key("o")
+	h.wait("nothing to open")
+	h.quit()
+	want := []string{"http://127.0.0.1:8000/a", shot, "http://127.0.0.1:9/x/"}
+	if !reflect.DeepEqual(opened, want) {
+		t.Fatalf("opened %q, want %q", opened, want)
+	}
+}
+
+func TestOpenFailureShown(t *testing.T) {
+	h := startWith(t, "# x\n\n## 1. Prints\n\n```sh\necho http://127.0.0.1:1/\n```\n", func(m *model) {
+		m.open = func(string) error { return errors.New("no opener") }
+	})
+	h.wait("enter: run")
+	h.key("enter")
+	h.wait("1 unchecked")
+	h.key("o")
+	h.wait("open failed: no opener")
+	h.quit()
+}
+
+func TestHelpListsOpen(t *testing.T) {
+	if s := strings.Join((&model{}).helpLines(), "\n"); !strings.Contains(s, "open the last URL or file the step printed") {
+		t.Fatalf("Help doesn't list o:\n%s", s)
+	}
+}
+
+// o opens what the step printed as shown, redacted: a secret in a URL
+// never reaches the footer or the browser.
+func TestOpenNeverLeaksSecrets(t *testing.T) {
+	tokFile := filepath.Join(t.TempDir(), "tok")
+	if err := os.WriteFile(tokFile, []byte("s3cr3t-demo-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := "---\nrollator:\n  redact: [TOK]\n---\n# x\n\n## Setup\n\n```sh\nTOK=$(cat '" + tokFile + "')\n```\n\n" +
+		"## 1. Link\n\n```sh\necho \"http://127.0.0.1:1/?t=$TOK\"\n```\n"
+	var opened []string
+	h := startWith(t, src, func(m *model) {
+		m.open = func(s string) error { opened = append(opened, s); return nil }
+	})
+	h.wait("enter: run")
+	h.key("n")
+	h.wait("1 passed")
+	h.key("enter")
+	h.wait("1 unchecked")
+	h.key("o")
+	h.wait("opened http://127.0.0.1:1/?t=[REDACTED:TOK]")
+	h.quit()
+	if len(opened) != 1 || strings.Contains(opened[0], "s3cr3t") {
+		t.Fatalf("opened %q", opened)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if strings.Contains(h.all.String(), "s3cr3t-demo-token") {
+		t.Fatal("the secret reached the screen")
+	}
+}
+
+func TestLastTarget(t *testing.T) {
+	for in, want := range map[string]string{
+		"see http://x/a, then":                 "http://x/a",
+		"(http://x/a_(b))":                     "http://x/a_(b)",
+		"link: <https://x/y>.":                 "https://x/y",
+		"t=http://x/?t=[REDACTED:TOK]":         "",
+		"go to http://x/?t=[REDACTED:TOK] now": "http://x/?t=[REDACTED:TOK]",
+		"nothing here":                         "",
+		"'/no/such/file.png'":                  "",
+	} {
+		if got := lastTarget(in); got != want {
+			t.Errorf("lastTarget(%q) = %q, want %q", in, got, want)
+		}
+	}
 }

@@ -235,8 +235,10 @@ func TestExampleSetupRerunLeavesNothing(t *testing.T) {
 	}
 }
 
-// Run records go to a scratch state directory, never the user's.
+// Run records go to a scratch state directory, never the user's, and
+// nothing a test does opens the desktop's browser.
 func TestMain(m *testing.M) {
+	os.Setenv("ROLLATOR_OPEN", "false")
 	dir, err := os.MkdirTemp("", "rollator-state-")
 	if err != nil {
 		panic(err)

@@ -340,3 +340,18 @@ func TestGuidance(t *testing.T) {
 		t.Errorf("failure with only timeout guidance: %q", g)
 	}
 }
+
+// browser: true in the frontmatter asks for the browser bridge.
+func TestFrontmatterBrowser(t *testing.T) {
+	p, err := Parse("t.md", []byte("---\nrollator:\n  browser: true\n---\n# T\n"))
+	if err != nil || !p.Meta.Browser {
+		t.Fatalf("browser: true: Meta = %+v, err = %v", p.Meta, err)
+	}
+	p, err = Parse("t.md", []byte("# T\n"))
+	if err != nil || p.Meta.Browser {
+		t.Fatalf("no frontmatter: Meta = %+v, err = %v", p.Meta, err)
+	}
+	if _, err := Parse("t.md", []byte("---\nrollator:\n  browser: sometimes\n---\n# T\n")); err == nil {
+		t.Error("browser: sometimes parsed")
+	}
+}

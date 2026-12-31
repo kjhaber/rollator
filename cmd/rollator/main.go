@@ -34,6 +34,7 @@ Usage:
   rollator list DEMO.md|DIR           show a demo's steps, or the demos in a directory
   rollator cleanup DEMO.md            run the cleanup of earlier runs that stopped before it
   rollator exec --step REF DEMO.md    print a step's commands to eval in this shell
+  rollator browser ACTION ...         drive a browser tab from a demo's commands (rollator browser help)
   rollator completion SHELL           print a completion script (bash, zsh or fish)
   rollator --version                  print the version
   rollator DEMO.md|DIR                step on a terminal; run a file when CI is set or output isn't a terminal
@@ -56,6 +57,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "-version") {
 		fmt.Fprintf(stdout, "rollator %s\n", tui.Version())
 		return 0
+	}
+	if len(args) > 0 && args[0] == "browser" {
+		return browserCommand(args[1:], stdout, stderr)
 	}
 	mode := ""
 	if len(args) > 0 {
@@ -138,6 +142,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	store := &state.Store{Dir: state.DefaultDir()}
 	if mode == "cleanup" {
 		return cleanupCommand(store, p, abs, path, opts, stdout, stderr)
+	}
+
+	// step starts its bridge in stepFile, as a directory menu does for
+	// each demo it opens.
+	if p.Meta.Browser && mode == "run" {
+		stop, err := runBridge()
+		if err != nil {
+			fmt.Fprintln(stderr, "rollator:", err)
+			return 2
+		}
+		defer stop()
 	}
 
 	workdir := *dir
