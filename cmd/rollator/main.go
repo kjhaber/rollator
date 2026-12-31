@@ -45,10 +45,8 @@ func (s *stringList) String() string     { return strings.Join(*s, ",") }
 func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
 
 func main() {
-	var out io.Writer = os.Stdout
-	if !tty {
-		out = plainWriter{os.Stdout}
-	}
+	out, progress := outputFor(os.Stdout, isTerminal(os.Stdout), os.Getenv("NO_COLOR"))
+	tty = progress
 	os.Exit(run(os.Args[1:], out, os.Stderr))
 }
 
@@ -383,16 +381,34 @@ func isTerminal(f *os.File) bool {
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
-// tty is whether stdout gets colors and a progress line.
-var tty = isTerminal(os.Stdout) && os.Getenv("NO_COLOR") == ""
+// tty is whether stdout is a terminal, which gets a live progress line.
+var tty bool
+
+// outputFor is run's stdout: on a terminal, as is, or with NO_COLOR set
+// only its colour codes stripped (the progress line still redraws); off a
+// terminal, every escape stripped. It also says whether to draw progress.
+func outputFor(w io.Writer, terminal bool, noColor string) (io.Writer, bool) {
+	switch {
+	case !terminal:
+		return plainWriter{w, ansiRe}, false
+	case noColor != "":
+		return plainWriter{w, sgrRe}, true
+	}
+	return w, true
+}
+
+var sgrRe = regexp.MustCompile("\033\\[[0-9;]*m")
 
 var ansiRe = regexp.MustCompile("\033\\[[0-9;]*[A-Za-z]")
 
-// plainWriter strips ANSI escapes when stdout isn't a terminal.
-type plainWriter struct{ w io.Writer }
+// plainWriter strips the escapes re matches.
+type plainWriter struct {
+	w  io.Writer
+	re *regexp.Regexp
+}
 
 func (p plainWriter) Write(b []byte) (int, error) {
-	if _, err := p.w.Write(ansiRe.ReplaceAll(b, nil)); err != nil {
+	if _, err := p.w.Write(p.re.ReplaceAll(b, nil)); err != nil {
 		return 0, err
 	}
 	return len(b), nil

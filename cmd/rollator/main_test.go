@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -239,5 +240,32 @@ func TestRunShowsIfFails(t *testing.T) {
 	run([]string{"run", path}, &out, &errOut)
 	if want := "       if it fails: Is the server up?\n                    Try `curl localhost:8080`.\n"; !strings.Contains(out.String(), want) {
 		t.Errorf("output lacks %q:\n%s", want, out.String())
+	}
+}
+
+// NO_COLOR drops colours, not the progress line: on a terminal, rollator
+// keeps the line-clearing escapes and strips only the colour codes. Off a
+// terminal it strips both.
+func TestOutputFor(t *testing.T) {
+	in := "\r\033[K  …  1. One\r\033[K  \033[32m✓\033[0m  1. One \033[2m0.1s\033[0m\n"
+	for _, c := range []struct {
+		terminal bool
+		noColor  string
+		want     string
+	}{
+		{true, "", in},
+		{true, "1", "\r\033[K  …  1. One\r\033[K  ✓  1. One 0.1s\n"},
+		{false, "", "\r  …  1. One\r  ✓  1. One 0.1s\n"},
+		{false, "1", "\r  …  1. One\r  ✓  1. One 0.1s\n"},
+	} {
+		var b bytes.Buffer
+		w, progress := outputFor(&b, c.terminal, c.noColor)
+		fmt.Fprint(w, in)
+		if b.String() != c.want {
+			t.Errorf("terminal=%v NO_COLOR=%q: %q, want %q", c.terminal, c.noColor, b.String(), c.want)
+		}
+		if progress != c.terminal {
+			t.Errorf("terminal=%v NO_COLOR=%q: progress %v", c.terminal, c.noColor, progress)
+		}
 	}
 }
