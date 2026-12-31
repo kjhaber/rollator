@@ -8,7 +8,7 @@ Rollator runs Markdown demos: a person steps through them in a TUI to see a syst
 
 - **A demo reads as a document first.** A demo is ordinary Markdown that renders on GitHub, and the checks are visible blocks, not hidden metadata. A walkthrough written for people (heading, prose, commands, an **Expect:** line) becomes a rollator demo by *adding* blocks, never by rewriting prose.
 - **Shell only.** Commands are bash. Anything that needs a real programming language belongs in the project's own test suite. Fences in other languages are documentation.
-- **One shell per demo.** Variables, functions and `cd` carry from step to step, exactly as when a person pastes the steps into a terminal.
+- **One shell per session.** By default a demo has one bash: variables, functions and `cd` carry from step to step, exactly as when a person pastes the steps into a terminal. A fence can name another session when the demo needs a second terminal; see "Named terminal sessions".
 - **People read the same demo a machine runs.** A step's verdict comes from its checks, or from a person when it has none. Reports include the person's notes, so a later headless run shows what was demonstrated.
 - **Runme's syntax breaks ties.** When a format choice is otherwise even, pick what Runme uses, as with fence attributes (`{name=… excludeFromRunAll=true}`). Working in Runme is a nice-to-have, not a requirement.
 
@@ -80,6 +80,7 @@ Rules:
 - Setup should be safe to run again: a reviewer often re-runs it, now that `enter` stays on a step. The example's Setup first stops the server and removes the scratch directory a previous run made. Make scratch directories with `mktemp -d "${TMPDIR:-/tmp}/name.XXXXXX"`: macOS's plain `mktemp -d` ignores TMPDIR.
 - `excludeFromRunAll=true` (Runme's attribute) keeps slow or costly steps out of `run` unless `--include id` is given.
 - A command fence may set `timeout=`, `signal=` and `interrupt=`, and an `if-fails` fence may follow it: see "Timeouts, stopping, and what to do next".
+- A command fence may name its terminal with `session=` and leave a command running there with `background=true`: see "Named terminal sessions".
 
 ### Assertions
 
@@ -159,7 +160,7 @@ eval "$(rollator exec DEMO.md --step setup)"
 cmd/rollator        CLI: step | run | list | cleanup | exec | completion | --version; a directory menu for step and list; flags; signals; text output
 internal/plan       line-based parser of a demo (headings + fences, exact line numbers) and AcceptExpect rewriting
 internal/check      expect snapshots (wildcards, diff) and assert one-liners (gojq)
-internal/shell      Session: one persistent bash; Pipe (headless) and Tmux (visible pane) backends
+internal/shell      Session: one persistent bash per named session; Pipe (headless) and Tmux (visible pane) backends
 internal/runner     step order, checks per block, statuses, redaction, verdicts, JSON/JUnit reports
 internal/state      records of runs in progress, for cleaning up after one that was killed
 internal/tui        Bubble Tea stepper (tests: teatest, golden layout in testdata/)
@@ -184,12 +185,39 @@ There are two backends with one protocol:
 - **Pipe** (for `run`, or `step` outside tmux): `bash --norc` reads lines on stdin. Completion is a marker line on bash's own stdout. Stopping a block signals its processes (see "Timeouts, stopping, and what to do next"), so the session and its state survive.
 - **Tmux** (for `step` inside tmux): bash runs in a pane split below the TUI, a third of the window high. Rollator types a short line (` __rp N ROWS WIDTH; source …; __rx $?`). A shell helper erases it and prints `$ ` and the block's code, so the pane looks exactly as if the person had pasted the command. Output streams live through `tee`, which also keeps the copies rollator checks. Completion is the exit file appearing (then rollator waits briefly for the `tee` copies to finish). The pane gets rollator's environment, as the pipe backend does, rather than the tmux server's: rollator writes it to a private file that the pane's rc reads and deletes, so values never appear on a command line. Rollator waits for the pane's bash to say it's ready before typing anything. Stopping a block types `C-c`. **The pane is the same shell**, so `tab` puts you in it with every demo variable set. This turned out to be the prototype's best feature.
 
+### Named terminal sessions
+
+Some demos need two terminals: one stays in a server or an `ssh` that is tailing a log, and another runs commands against it. A command fence names the terminal it runs in.
+
+```sh {session=server}
+```
+
+Blocks with no `session` share the default session, the one shell the rest of this document describes. `{session=default}` is that same session. A name is one word: a letter, then letters, digits, `_` or `-`. Anything else (`session=`, `session=a/b`, a space) is a parse error, with file and line.
+
+Each name is its own persistent bash, started the first time a block uses it and kept for the rest of the run. It starts with the environment rollator was started with — the same environment the default session started with — and not with variables, functions or the directory the default session has changed to since. Opening a second terminal doesn't show what was typed in the first, and copying that state would make the new session depend on which blocks had already run and would put those values into a second pane. A value both sessions need (a port, a scratch directory) is written to a file in one and read in the other. Assignments made later stay in the session that made them. `redact` variables are masked in every session's output, reports and panes.
+
+Blocks still run one after another, each in its own session. The step waits for a block, and that block's `{timeout=}`, `{signal=}` and `{interrupt=}` apply only to its session. A timeout or Ctrl-C signals that session's running block and no other. If the command is still alive 2s later, that session is busy: a later block in it errors, and `run` skips a later step that would use it, with the same "wouldn't stop" reason as a stuck default shell. Other sessions keep running. Cleanup for a busy or dead session runs in a fresh shell restored from that session's own snapshot. The other sessions are left as they are.
+
+**A command that should keep running.** `{interrupt=2s}` is how a demo stops `tail -f`, or a server it only wanted to watch: the signal is sent in that session, the exit it causes isn't a failure, and the step continues. A command that should stay in the foreground of its session while later blocks run in another (a server, a log tail over `ssh`) says `{background=true}`:
+
+```sh {session=server background=true}
+tail -f "$W/server.log"
+```
+
+Rollator starts it and moves on without waiting. Nothing is waiting, so the block has no timeout, and `{timeout=}`, `{interrupt=}` or `{signal=}` on the same fence is a parse error. Nothing has finished, so an `expect` or `assert` after it is a parse error too. The session is then busy until the command ends or is stopped. A later block in it errors; blocks in other sessions run. The usual shape is a block that finishes (write a pid or a port to a file), then the `{background=true}` block that only runs the long command, then blocks in the default session that read the file. A background block contributes no checks. In Setup, getting as far as starting it is enough for the step to pass; a normal step that has no other checks is unchecked.
+
+Stopping a background command is not a timeout. In the stepper the person focuses its pane and presses Ctrl-C. Ctrl-C in the stepper itself still interrupts only the block the stepper is waiting on. In `run` there is no person: Cleanup stops it (from a session that isn't busy, using the pid file), or the run ending closes the session. Closing a session stops the command in its foreground. A tmux pane is closed. A headless shell is sent SIGHUP for that command and then exits. A process that survives is reported, with the `kill -9` line, and is not killed unasked. Background jobs a finished block started with `&` are unchanged: they are the demo's to stop in Cleanup, as they are today.
+
+**In the stepper, inside tmux,** the default session is the pane below the stepper, as now. Each named session is another pane in that bottom row, split beside the shell panes already there the first time it is used. The pane's title is the session name, and the window shows pane titles while those panes exist. The prompt is `rollator:name`, so the pane is recognisable even without the title. `tab` focuses the pane for the selected block: the picked command's block, otherwise the step's first command block, otherwise the default pane. **Headless `run`, and `step` outside tmux,** use a pipe shell per session, started on first use, with the same initial environment.
+
+**Records and cleanup.** After every step, the run record snapshots each session that has started and isn't busy (`session.sh` for the default, `sessions/<name>.sh` for the others). `redact` variables are left out of each, as they are today. A busy session keeps its previous snapshot: the background block should not be the one that sets the variables Cleanup needs. The record lists every shell pane. Quitting closes every session. Orphan cleanup closes every recorded pane that is still that run's, runs Cleanup (a block with `{session=server}` in the restored server session, a block with none in the restored default), and removes the scratch directory.
+
 ### Stopping, and runs that never cleaned up
 
 Cleanup must run however a run ends: a demo's servers and scratch files otherwise outlive it, and the next run can quietly talk to a stale server.
 
 - **Signals.** Ctrl-C (SIGINT), `kill` (SIGTERM) and the terminal closing (SIGHUP) interrupt the running block and then run Cleanup, in both `run` and `step`. A second signal exits at once. Rollator exits 128 plus the signal's number (130 for Ctrl-C), like a shell. The headless shell runs in its own process group, so a terminal's Ctrl-C or hangup reaches only rollator, which then interrupts the block itself and keeps the shell for Cleanup. The stepper handles signals itself (not Bubble Tea, which would just quit): it stops the running step and quits, and Cleanup then runs in the shell pane.
-- **Run records.** While a demo that has a Cleanup step runs, rollator keeps a record of it in `$XDG_STATE_HOME/rollator/runs/` (by default `~/.local/state/rollator/runs/`; `ROLLATOR_STATE_DIR` overrides it), readable only by the user. The record holds the demo, working directory, rollator's PID, its scratch directory and tmux shell pane. It also holds a snapshot of the shell after every step: the shell's variables (with their attributes), functions and working directory, as bash code. The snapshot leaves out `redact` variables, and bash's and rollator's own. The record is removed once Cleanup has run. Quitting the stepper without cleanup keeps it.
+- **Run records.** While a demo that has a Cleanup step runs, rollator keeps a record of it in `$XDG_STATE_HOME/rollator/runs/` (by default `~/.local/state/rollator/runs/`; `ROLLATOR_STATE_DIR` overrides it), readable only by the user. The record holds the demo, working directory, rollator's PID, its scratch directory and tmux shell pane (every session's pane, when the demo names more than one). It also holds a snapshot of the shell after every step — one per session that has started; see "Named terminal sessions" — the shell's variables (with their attributes), functions and working directory, as bash code. The snapshot leaves out `redact` variables, and bash's and rollator's own. The record is removed once Cleanup has run. Quitting the stepper without cleanup keeps it.
 - **A shell that's busy** with a command that ignored its stop signal is also replaced for Cleanup: rollator never kills the command itself, but says which process it is.
 - **A shell that died** (the whole tmux window closed, or a block ran `exit`) is replaced for Cleanup by a fresh hidden bash, restored from the snapshot. Cleanup that kills servers by PID (`kill "$HTTP_PID"`) works there; job specs like `%1` don't.
 - **Orphans.** A record whose rollator is gone (`kill -9`, a crash, a reboot) is found on the next start for that demo, on that host. `rollator step` asks whether to run its Cleanup first. `rollator run` prints a warning and never runs it unasked, including when nobody is at a terminal. `rollator cleanup DEMO` runs it, in a restored shell. Each also closes the old run's shell pane, if it's still open and still that run's, and removes its scratch directory.
@@ -225,7 +253,7 @@ A block often holds several commands. `→` moves focus into the step's commands
 | `s` | skip |
 | `u` | accept the last output as the step's `expect` block (rewrites the demo file; cram/trycmd-style) |
 | `e` | edit the commands in `$EDITOR` and run the edited copy; the demo file is unchanged |
-| `tab` | focus the shell pane (tmux) |
+| `tab` | focus the shell pane of the selected block's session (tmux) |
 | `ctrl+c` | interrupt the running block (with its signal; Ctrl-C unless `{signal=}` says otherwise) |
 | `K` | `kill -9` a command that Ctrl-C didn't stop |
 | `q` | quit, offering to run cleanup first |
@@ -266,7 +294,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
 | Language/stack | Go, Bubble Tea v2, lipgloss, gojq, yaml.v3 | single binary; same stack as Runme |
 | Releases | git tag `v*` builds binaries and updates the Homebrew formula | `brew install` of a tagged binary; `--version` is the formula test |
 | Command language | bash only | simplicity; real test suites cover the rest |
-| State between steps | one persistent bash per demo | matches how demos are written and run by hand; makes Hurl-style captures unnecessary (`L=$(jq …)` is a capture) |
+| State between steps | one persistent bash per session, one session unless a fence names another | matches how demos are written and run by hand; a second terminal does not inherit what the first one typed (see "Named terminal sessions") |
 | Checks | `expect` snapshot + `assert` one-liners | snapshot for the common case, one-liners for JSON and unordered output |
 | Runme compatibility | a tie-breaker only: attribute syntax plus `name` and `excludeFromRunAll`; no dependency on Runme | Runme's TUI isn't importable; its attributes are cheap to match, but working in Runme isn't a goal |
 | Parser | line-based scanner | exact line numbers; the format needs only headings and fences |
@@ -295,6 +323,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
    - Done: `expect {order=any}`, short step IDs (name prefixes), and `rollator run --update`.
    - Done: `rollator exec` prints a step's commands for the current shell to eval, and `rollator completion` prints bash, zsh and fish scripts.
    - Done: a timeout on every command (15s by default, `{timeout=…}` per block), a countdown as it nears, `{signal=…}` and `{interrupt=…}`, reports of commands that won't stop, and `if-fails` guidance.
+   - Named terminal sessions (`{session=…}`, `{background=true}`): see "Named terminal sessions".
    - Dropped: `{retry=…}`: no automatic retries.
 3. **Agent loop:**
    - A Markdown report (`--report-md`) that is short enough to paste into a coding agent's prompt.
