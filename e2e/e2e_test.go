@@ -211,6 +211,11 @@ func TestExampleInTheTUI(t *testing.T) {
 	const token = "s3cr3t-demo-token"
 	x := start(t, "examples/kv-demo.md")
 
+	// It opens on the introduction: the prose under the title.
+	x.waitSelected("Introduction")
+	x.waitUI("stores keys as files")
+	x.keys("Enter") // begins: selects Setup
+	x.waitSelected("Setup")
 	x.keys("Enter")
 	x.waitUI("1 passed")
 	x.keys("Enter") // Setup again

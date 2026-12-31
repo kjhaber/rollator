@@ -45,6 +45,7 @@ type model struct {
 	events chan tea.Msg // progress from the goroutine running a step
 
 	steps []*plan.Step
+	intro bool // the Introduction (the prose under the title) is selected, not steps[sel]
 	sel   int
 
 	running     string // step id, "" when idle
@@ -161,16 +162,15 @@ func newModel(r *runner.Runner, opts runner.Options) *model {
 			go ts.SetTimes(context.Background(), on)
 		})
 	}
-	m.msg = "enter: run · n: run, then next · a: run until something needs you · ?: help"
+	m.intro = r.Plan.Intro != ""
+	m.msg = m.startMsg()
 	m.plain = os.Getenv("NO_COLOR") != ""
 	m.proseCache = map[proseKey]string{}
 	return m
 }
 
 func (m *model) Init() tea.Cmd {
-	if m.leaveToMenu {
-		m.msg = "enter: run · n: run, then next · a: run until something needs you · q: back to demos · ?: help"
-	}
+	m.msg = m.startMsg()
 	return tea.Batch(tick(), m.listen())
 }
 
@@ -324,6 +324,24 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 
+	if m.intro {
+		switch k.String() {
+		case "down", "j", "enter", "n", "shift+enter":
+			m.begin()
+			m.refresh()
+			return nil
+		case "a":
+			m.begin() // and run on from the first step, below
+		case "up", "k":
+			m.refresh()
+			return nil
+		case "p", "f", "s", "u", "e", "c", "o", "r", "R", "right", "l":
+			m.msg = "introduction: enter to begin · ?: help"
+			m.refresh()
+			return nil
+		}
+	}
+
 	st := m.cur()
 	res := m.r.Results[st.ID]
 	switch k.String() {
@@ -342,6 +360,9 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 	case "up", "k":
 		if m.focus == focusCmds {
 			m.cmd = max(0, m.cmd-1)
+		} else if m.sel == 0 && m.r.Plan.Intro != "" && !m.intro {
+			m.intro = true
+			m.vp.GotoTop()
 		} else if m.sel > 0 {
 			m.sel--
 			m.cmd = 0
@@ -462,6 +483,7 @@ func (m *model) run(st *plan.Step) tea.Cmd {
 	m.cancel = cancel
 	m.running, m.stopping = st.ID, false
 	m.liveDir, m.liveBlocks = "", nil
+	m.intro = false
 	m.runLabel = "running " + st.Title
 	m.msg = m.runLabel + " · ctrl+c: interrupt · tab: shell"
 	for i, s := range m.steps {
@@ -565,16 +587,25 @@ func (m *model) advance() {
 	for i := m.sel + 1; i < len(m.steps); i++ {
 		if !m.r.Results[m.steps[i].ID].Status.Done() {
 			m.sel, m.cmd, m.focus = i, 0, focusSteps
+			m.intro = false
 			m.vp.GotoTop()
 			return
 		}
 	}
 }
 
+// begin leaves the introduction for the first step.
+func (m *model) begin() {
+	m.intro, m.sel, m.cmd, m.focus = false, 0, 0, focusSteps
+	m.msg = m.startMsg()
+	m.vp.GotoTop()
+}
+
 func (m *model) selectID(id string) {
 	for i, s := range m.steps {
 		if s.ID == id {
 			m.sel = i
+			m.intro = false
 		}
 	}
 }
@@ -719,6 +750,9 @@ func (m *model) editDone(msg editDoneMsg) tea.Cmd {
 // selectedSession is the terminal tab should focus: the picked command's
 // block, otherwise the step's first command block, otherwise the default.
 func (m *model) selectedSession() string {
+	if m.intro {
+		return ""
+	}
 	st := m.cur()
 	if st == nil || len(st.Blocks) == 0 {
 		return ""
@@ -835,10 +869,17 @@ func (m *model) render() string {
 	var list strings.Builder
 	title := trunc(m.r.Plan.Title, lw)
 	list.WriteString(bold.Render(title) + "\n\n")
+	if m.r.Plan.Intro != "" {
+		line := " " + dim.Render("»") + " Introduction"
+		if m.intro {
+			line = selSty.Render(padRight(" » Introduction", lw))
+		}
+		list.WriteString(line + "\n")
+	}
 	for i, s := range m.steps {
 		st := m.status(s.ID)
 		line := fmt.Sprintf(" %s %s", icon(st), trunc(s.Title, lw-4))
-		if i == m.sel {
+		if i == m.sel && !m.intro {
 			line = selSty.Render(padRight(fmt.Sprintf(" %s %s", plainIcon(st), trunc(s.Title, lw-4)), lw))
 		}
 		list.WriteString(line + "\n")
@@ -882,6 +923,9 @@ func (m *model) counts() string {
 }
 
 func (m *model) detail(w int) string {
+	if m.intro {
+		return m.introDetail(w)
+	}
 	st := m.cur()
 	res := m.r.Results[st.ID]
 	var b strings.Builder
@@ -1312,4 +1356,35 @@ func wrapTo(s string, width int) string {
 		width = 20
 	}
 	return ansi.Wordwrap(s, width, "")
+}
+
+// introKey caches the introduction's rendered prose; no step has this id.
+const introKey = " introduction"
+
+// introDetail is the title slide: the demo's title and the prose under it.
+// It has no status: nothing runs, and a person gives it no verdict.
+func (m *model) introDetail(w int) string {
+	var b strings.Builder
+	b.WriteString(bold.Render("Introduction") + "\n")
+	b.WriteString(dim.Render(filepath.Base(m.r.Plan.Path)) + "\n\n")
+	if t := m.r.Plan.Title; t != "" {
+		b.WriteString(bold.Render(wrapTo(t, w)) + "\n\n")
+	}
+	b.WriteString(m.prose(introKey, m.r.Plan.Intro, w) + "\n")
+	if len(m.steps) > 0 {
+		b.WriteString("\n" + dim.Render(wrapTo("enter: begin with "+m.steps[0].Title, w)) + "\n")
+	}
+	return b.String()
+}
+
+// startMsg is the footer's hint before anything has run.
+func (m *model) startMsg() string {
+	s := "enter: run · n: run, then next · a: run until something needs you"
+	if m.intro {
+		s = "enter: begin · a: run until something needs you"
+	}
+	if m.leaveToMenu {
+		s += " · q: back to demos"
+	}
+	return s + " · ?: help"
 }

@@ -2,7 +2,7 @@
 
 A tool to assist human review of what coding agents build. Rollator runs Markdown demos one step at a time in a TUI, so a person can watch a system do what the demo says. `rollator run` checks the same demo headless, when nobody is stepping through it.
 
-A demo is ordinary Markdown. Each `##` heading is a step, its `sh` fences are the commands, and optional `expect` / `assert` fences check them. All steps share one bash session, so variables set in Setup are there in step 9. A fence can name another terminal with `{session=server}` when a command should keep its own shell (a server, a log tail). `{background=true}` leaves that command running and moves on; the session starts with rollator's environment, not with variables the other session set later.
+A demo is ordinary Markdown. Its `#` heading is the title, and the prose under it is the introduction: the stepper opens on it, and `enter` begins with the first step. Each `##` heading is a step: its `sh` fences are the commands, and optional `expect` / `assert` fences check them. All steps share one bash session, so variables set in Setup are there in step 9. A fence can name another terminal with `{session=server}` when a command should keep its own shell (a server, a log tail). `{background=true}` leaves that command running and moves on; the session starts with rollator's environment, not with variables the other session set later.
 
 ## Install
 

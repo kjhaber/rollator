@@ -133,7 +133,7 @@ func start(t *testing.T, plan string, args ...string) *term {
 	x.planPath = plan
 	x.launch(append([]string{"step", plan}, args...)...)
 	x.findShell()
-	x.waitUI("enter: run")
+	x.waitUI("?: help") // the start footer, on a step or on the introduction
 	return x
 }
 

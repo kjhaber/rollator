@@ -26,7 +26,7 @@ rollator:
 ---
 # Demo: kv, a toy key-value store     <- demo title
 
-Intro prose.
+Intro prose.                      <- the introduction: the stepper opens on it; no status
 
 ## Setup                           <- runs first; failure skips everything but cleanup
 
@@ -73,6 +73,7 @@ kill "$HTTP_PID"; rm -rf "$T"
 Rules:
 
 - Each `##` heading starts a step. `#` is the title. `###` and below are part of the step's prose.
+- The prose between the title and the first `##` is the introduction, the demo's title slide: what it is for and what it will do. It is not a step. It has no status and no verdict, and `run` and the reports leave it out. Fences there are documentation, not commands.
 - `sh`, `bash` and `shell` fences are commands, and all run in bash. A step may have several, run in order; the first failing block ends the step.
 - `expect` and `assert` fences check the command fence just before them. An orphan is a parse error, with file and line.
 - A step's name is its first block's `name` attribute, else a slug of its heading without the heading's number (`## 8. The owner approves…` is `the-owner-approves-…`). Its ID is the shortest whole-word prefix of the name that no other step's name starts with (`the-owner-approves`); a repeated name gets `-2`. Numbers play no part, so inserting a step doesn't renumber anyone. `--include` takes an ID, a whole name, or any start of a name; the first step that matches wins, and one that matches nothing is an error.
@@ -293,6 +294,8 @@ Careful hand-written demos follow a rule: secrets never reach the terminal. The 
 
 The step list sits on the left with status icons, as a checklist. On the right is the selected step: its prose, commands, expect/assert blocks, live output, and each check with a diff.
 
+When the demo has an introduction, the list starts with an Introduction row, above the steps and without a status, and the stepper opens on it. The right side shows the title and the introduction's prose. `enter`, `n` and `↓` begin: they select the first step and run nothing. `a` runs on from the first step. `↑` from the first step goes back to it. Keys that run or judge a step do nothing there.
+
 A step's prose, and the `if-fails` guidance under a failed block, are Markdown. The stepper renders the parts a person reads there (paragraphs, emphasis, code, lists, links and headings) with [glamour](https://github.com/charmbracelet/glamour), wrapped to the pane. Parsing stays line-based. `NO_COLOR` keeps the words and drops the styling. `rollator run` and the reports leave the guidance as it was written.
 
 A block often holds several commands. `→` moves focus into the step's commands, split into top-level shell commands by a bash parser (`mvdan.cc/sh`), so continuation lines, heredocs and loops stay whole, and comment lines aren't picked. `enter` runs only the picked command, in the shared shell. Its output is shown under its block, and the step's checks and status are left alone, because the checks describe the whole block. `c` copies, using the system clipboard, or else tmux's buffer, or else OSC 52.
@@ -370,6 +373,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
 5. **Browser steps:** settled: `rollator browser` actions done by a userscript in the person's own browser (see "Browser steps"). Tools that keep their own browser open between calls (`playwright-cli`, `agent-browser`) still work from ordinary blocks, and `o` opens a screenshot or URL a step prints.
 6. **A step that points at another demo file.** A walkthrough might want to hand the person to a different file ("now open the auth demo") instead of only listing a directory and letting them pick. That is a separate feature: it would have to say which file, whether that demo gets a fresh shell, and how cleanup of the caller and the callee fit together. Not built. Choosing a file from `rollator step DIR` is the way to open another demo for now.
 7. **The userscript under a real userscript manager:** the automated tests run it in headless browsers with a stand-in for `GM_xmlhttpRequest`, not inside Tampermonkey or Violentmonkey. By hand, `examples/browser-demo.md` runs in Firefox with Tampermonkey, `eval` of a page global included. Still to check: Chrome and Violentmonkey, and whether Firefox's matching honours `@match http://localhost/*` for every port, as Chrome's does (the example uses 127.0.0.1).
+8. **Sections above steps.** The introduction is the prose under the title, because a fixed heading name such as `## Introduction` or `## Conclusion` would be one more special name, like Setup and Cleanup. A closing section (a conclusion, next steps, references after Cleanup) needs a place too. One shape that would hold both: `#` the title, `##` the parts (`## Introduction`, `## Steps`, `## Conclusion`), and `###` the steps. That breaks every existing demo, so it waits for more demos to show whether it is needed. Not built.
 
 ## Roadmap from here
 

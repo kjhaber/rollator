@@ -34,7 +34,7 @@ var helpSections = []struct {
 		{"K", "kill -9 a command that ctrl+c didn't stop"},
 	}},
 	{"Moving", [][2]string{
-		{"↑ ↓  k j", "select a step, or a command"},
+		{"↑ ↓  k j", "select a step, or a command (above the first step: the introduction)"},
 		{"→ l", "pick single commands in the step"},
 		{"← h  esc", "back to the step list"},
 		{"pgup pgdn  g G", "scroll the step's detail"},

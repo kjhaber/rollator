@@ -1032,3 +1032,127 @@ func TestLastTarget(t *testing.T) {
 		}
 	}
 }
+
+const introduced = "# Demo: greetings\n\n" +
+	"This demo shows the greeter saying hello, then asks you to look it over.\n\n" +
+	"## Setup\n\n```sh\nX=hello\n```\n\n" +
+	"## 1. Greets\n\n```sh\necho \"$X\"\n```\n\n```expect\nhello\n```\n\n" +
+	"## 2. Look\n\nCheck it by eye.\n"
+
+// The prose under the title is the demo's introduction: the stepper opens
+// on it, and it has no status, so the counts and the report leave it out.
+func TestIntroductionOpensFirst(t *testing.T) {
+	h := start(t, introduced)
+	h.wait("This demo shows the greeter saying hello")
+	s, _ := h.snapshot()
+	if !strings.Contains(s, "Introduction") {
+		t.Fatalf("no Introduction row:\n%s", s)
+	}
+	if strings.Contains(s, "4 pending") || !strings.Contains(s, "3 pending") {
+		t.Errorf("counts should leave the introduction out:\n%s", s)
+	}
+	h.key("enter") // begins: selects Setup, runs nothing
+	h.wait("X=hello")
+	m := h.quit()
+	if m.intro || m.cur().ID != "setup" {
+		t.Fatalf("after enter: intro=%v selected %s, want setup", m.intro, m.cur().ID)
+	}
+	if s := h.status(m, "setup"); s != runner.Pending {
+		t.Errorf("setup = %s: enter on the introduction should only begin", s)
+	}
+	if n := len(m.r.Report(m.opts, m.start).Steps); n != 3 {
+		t.Errorf("report has %d steps, want 3 (no introduction)", n)
+	}
+}
+
+// ↑ from the first step goes back to the introduction; ↓ leaves it.
+func TestIntroductionUpAndDown(t *testing.T) {
+	h := start(t, introduced)
+	h.wait("This demo shows the greeter")
+	h.key("down")
+	h.wait("X=hello")
+	h.key("k")
+	h.wait("This demo shows the greeter")
+	m := h.quit()
+	if !m.intro {
+		t.Fatal("↑ from the first step should select the introduction")
+	}
+}
+
+// n and a work from the introduction as from the first step.
+func TestRunOnFromIntroduction(t *testing.T) {
+	h := start(t, introduced)
+	h.wait("This demo shows the greeter")
+	h.key("a")
+	h.wait("manual step: follow it")
+	m := h.quit()
+	if s := h.status(m, "greets"); s != runner.Passed {
+		t.Fatalf("greets = %s", s)
+	}
+	if m.intro || m.cur().ID != "look" {
+		t.Errorf("selected intro=%v %s, want look", m.intro, m.cur().ID)
+	}
+}
+
+// Keys that judge or change a step do nothing on the introduction.
+func TestIntroductionTakesNoVerdict(t *testing.T) {
+	h := start(t, introduced)
+	h.wait("This demo shows the greeter")
+	h.key("s")
+	h.wait("introduction: enter to begin")
+	h.key("p")
+	h.wait("introduction: enter to begin")
+	m := h.quit()
+	if !m.intro {
+		t.Fatal("left the introduction")
+	}
+	for _, id := range []string{"setup", "greets", "look"} {
+		if s := h.status(m, id); s != runner.Pending {
+			t.Errorf("%s = %s, want pending", id, s)
+		}
+	}
+}
+
+// A demo without prose under its title has no introduction: it opens on
+// its first step, as before.
+func TestNoIntroductionWithoutProse(t *testing.T) {
+	h := start(t, basic)
+	h.wait("enter: run")
+	s, _ := h.snapshot()
+	if strings.Contains(s, "Introduction") {
+		t.Fatalf("Introduction row without intro prose:\n%s", s)
+	}
+	h.key("k") // already at the top
+	m := h.quit()
+	if m.intro || m.cur().ID != "setup" {
+		t.Fatalf("intro=%v selected %s, want setup", m.intro, m.cur().ID)
+	}
+}
+
+func TestIntroLayoutGolden(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "plan.md")
+	os.WriteFile(path, []byte(introduced), 0o644)
+	p, _ := plan.Parse(path, []byte(introduced))
+	sess, err := shell.NewPipe(dir, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	m := newModel(runner.New(p, sess), runner.Options{})
+	m.plain = true
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	got := ansi.Strip(m.render())
+
+	golden := filepath.Join("testdata", "intro.golden")
+	if updating() {
+		os.WriteFile(golden, []byte(got), 0o644)
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("%v (run go test ./internal/tui -run Golden -update)", err)
+	}
+	if got != string(want) {
+		t.Fatalf("layout changed (run with -update if intended):\n--- got\n%s\n--- want\n%s", got, want)
+	}
+}
