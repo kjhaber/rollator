@@ -320,6 +320,8 @@ A block often holds several commands. `→` moves focus into the step's commands
 | `q` | quit, offering to run cleanup first |
 | `?` | the Help screen: every key, grouped by task, with the version and home page. From it, `a` opens About (and a small animation of a man walking with his rollator). `?`, `esc` or `q` closes them; `ctrl+c` still interrupts a running step |
 
+The mouse works too. A click on the Introduction or a step in the list selects it, as `↑`/`↓` would. A click on a command in the detail picks it, as `→` would (on a continuation line, the whole command; on a comment, nothing). A second click on the same command within half a second runs it, as `enter` would. The wheel scrolls the detail, or the Help screen. Clicks do nothing while something runs, or over Help, About, the notes prompt or the cleanup question. The stepper asks for cell-motion mouse reporting, so selecting text takes shift+drag (option+drag in some macOS terminals).
+
 ### A directory of demos
 
 `rollator step DIR` (and `rollator DIR` on a terminal) lists the `*.md` files directly in that directory. It does not open subdirectories. Each file that parses is a row: its name, title, and step count. A file that does not parse is listed with the error and cannot be opened; a file with no steps cannot be opened either. Enter opens the selected demo in the stepper, in a new shell. `q` there offers that demo's cleanup, exactly as quitting a single demo does, and then returns to the menu. The menu shows each demo's last outcome from this process (OK or FAIL, and how many steps passed, failed, and so on) when something actually ran. `q` on the menu exits. Nothing in the shell carries from one demo to the next.

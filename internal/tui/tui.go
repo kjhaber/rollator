@@ -74,14 +74,17 @@ type model struct {
 
 	copy func(string) error // to the clipboard; tests replace it
 	open func(string) error // a URL or file, in the desktop's browser or viewer; tests replace it
+	now  func() time.Time   // the clock, for double-clicks; tests replace it
 
 	focus      focus
-	cmd        int        // selected command, across the step's blocks
-	cmdRun     *cmdResult // the last single command run
-	cmdRunning bool       // the running thing is one command, not the step
-	moveOn     bool       // after the running step passes, select the next step needing attention
-	cmdMoveOn  bool       // after the running command, pick the next command
-	selLine    int        // content line of the selected command, -1 if none
+	cmd        int         // selected command, across the step's blocks
+	cmdRun     *cmdResult  // the last single command run
+	cmdRunning bool        // the running thing is one command, not the step
+	moveOn     bool        // after the running step passes, select the next step needing attention
+	cmdMoveOn  bool        // after the running command, pick the next command
+	selLine    int         // content line of the selected command, -1 if none
+	cmdLines   map[int]int // content line → the command drawn there, for clicks
+	lastClick  clickAt     // the last click on a command, for double-clicks
 
 	times         bool       // show when blocks ran and how long they took
 	setShellTimes func(bool) // tells the shell pane; tests replace it
@@ -149,7 +152,7 @@ func newModel(r *runner.Runner, opts runner.Options) *model {
 	ti := textinput.New()
 	ti.Placeholder = "notes (enter to save, esc to cancel)"
 	ti.CharLimit = 2000
-	m := &model{r: r, opts: opts, start: time.Now(), events: make(chan tea.Msg, 64), steps: r.Order(), notes: ti, vp: viewport.New(viewport.WithWidth(80), viewport.WithHeight(20)), copy: copyToClipboard, open: browser.SystemOpen, times: true}
+	m := &model{r: r, opts: opts, start: time.Now(), events: make(chan tea.Msg, 64), steps: r.Order(), notes: ti, vp: viewport.New(viewport.WithWidth(80), viewport.WithHeight(20)), copy: copyToClipboard, open: browser.SystemOpen, now: time.Now, times: true}
 	m.setShellTimes = func(on bool) {
 		r.EachSession(func(_ string, s shell.Session) {
 			ts, ok := s.(interface {
@@ -238,6 +241,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.editDone(msg)
 	case tea.KeyPressMsg:
 		return m, m.key(msg)
+	case tea.MouseClickMsg:
+		return m, m.click(msg.Mouse())
+	case tea.MouseWheelMsg:
+		m.wheel(msg.Mouse())
 	}
 	m.refresh()
 	return m, nil
@@ -383,7 +390,7 @@ func (m *model) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		m.focus = focusCmds
 		m.cmd = min(m.cmd, len(m.commands(st))-1)
-		m.msg = "↑/↓ pick a command · enter: run it · n: run it, then the next · c: copy it · r/R: run the whole step · ←: back"
+		m.msg = cmdHint
 	case "left", "h", "esc":
 		m.focus = focusSteps
 		m.msg = ""
@@ -851,6 +858,7 @@ func (m *model) refresh() {
 func (m *model) View() tea.View {
 	v := tea.NewView(m.render())
 	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion // clicks and the wheel; shift+drag still selects text in most terminals
 	return v
 }
 
@@ -923,6 +931,7 @@ func (m *model) counts() string {
 }
 
 func (m *model) detail(w int) string {
+	m.cmdLines = map[int]int{}
 	if m.intro {
 		return m.introDetail(w)
 	}
@@ -955,6 +964,14 @@ func (m *model) detail(w int) string {
 			pad = max(0, w-lipgloss.Width(label))
 		}
 		b.WriteString("\n" + rule.Render(label+strings.Repeat("─", pad)) + "\n")
+		top := strings.Count(b.String(), "\n") // each code line is one content line
+		for k, c := range cmds {
+			if c.block == i {
+				for l := c.StartLine; l <= c.EndLine; l++ {
+					m.cmdLines[top+l-1] = k
+				}
+			}
+		}
 		for j, line := range strings.Split(strings.TrimRight(blk.Code, "\n"), "\n") {
 			if selCmd != nil && selCmd.block == i && j+1 >= selCmd.StartLine && j+1 <= selCmd.EndLine {
 				if m.selLine < 0 {
@@ -1115,6 +1132,9 @@ type cmdResult struct {
 }
 
 type cmdDoneMsg struct{ res *cmdResult }
+
+// cmdHint is the footer with a command picked.
+const cmdHint = "↑/↓ pick a command · enter: run it · n: run it, then the next · c: copy it · r/R: run the whole step · ←: back"
 
 // runCommand runs one command of a step in the shared shell. The step's
 // checks don't run and its status doesn't change.

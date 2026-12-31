@@ -26,6 +26,7 @@ var helpSections = []struct {
 }{
 	{"Running", [][2]string{
 		{"enter", "run the step and stay on it (with a command picked: just that command)"},
+		{"double-click", "run the clicked command"},
 		{"n  shift+enter", "run, then move on: to the next step needing attention, or the next command"},
 		{"r / R", "run the whole step: stay / move on"},
 		{"a", "run on until something needs you"},
@@ -37,7 +38,8 @@ var helpSections = []struct {
 		{"↑ ↓  k j", "select a step, or a command (above the first step: the introduction)"},
 		{"→ l", "pick single commands in the step"},
 		{"← h  esc", "back to the step list"},
-		{"pgup pgdn  g G", "scroll the step's detail"},
+		{"click", "select a step, or pick the clicked command"},
+		{"pgup pgdn  g G", "scroll the step's detail (or the mouse wheel)"},
 		{"tab  !", "go to the shell pane for the selected block's session"},
 	}},
 	{"Reviewing", [][2]string{
