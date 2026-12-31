@@ -278,9 +278,13 @@ func (x *term) quit(runCleanup bool) int {
 // killed so one failure doesn't leak into other tests.
 func (x *term) noLeftovers() {
 	x.t.Helper()
-	if x.shell != "" {
-		if out, err := x.tmux("display", "-p", "-t", x.shell, "#{pane_id}"); err == nil && strings.TrimSpace(out) == x.shell {
-			x.t.Errorf("shell pane %s still open", x.shell)
+	if x.ui != "" {
+		if out, err := x.tmux("list-panes", "-t", x.ui, "-F", "#{pane_id}"); err == nil {
+			for _, p := range strings.Fields(out) {
+				if p != x.ui {
+					x.t.Errorf("pane %s still open", p)
+				}
+			}
 		}
 	}
 	if runs, _ := os.ReadDir(filepath.Join(x.state, "runs")); len(runs) > 0 {

@@ -177,9 +177,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "rollator:", err)
 			return 2
 		}
-		defer closeSession(sess, stderr)
 		r := runner.New(p, sess)
+		attachSessions(r, rec, workdir, scratch, "")
 		record(r, rec, workdir, scratch)
+		defer closeSessions(r, stderr)
 		rep = runAll(ctx, r, opts, stdout)
 		finish(r, rec, path, stderr)
 		if *update {

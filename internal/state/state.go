@@ -43,9 +43,16 @@ type Info struct {
 	PID     int       `json:"pid"`     // the rollator process
 	Host    string    `json:"host"`
 	Started time.Time `json:"started"`
-	Scratch string    `json:"scratch"`        // rollator's scratch directory
-	Pane    string    `json:"pane,omitempty"` // tmux shell pane, if any
-	TMUX    string    `json:"tmux,omitempty"` // its tmux server ($TMUX)
+	Scratch string    `json:"scratch"`         // rollator's scratch directory
+	Pane    string    `json:"pane,omitempty"`  // tmux shell pane of the default session, if any
+	Panes   []Pane    `json:"panes,omitempty"` // every session's tmux pane
+	TMUX    string    `json:"tmux,omitempty"`  // its tmux server ($TMUX)
+}
+
+// Pane is one session's tmux pane. Name is empty for the default session.
+type Pane struct {
+	Name string `json:"name,omitempty"`
+	ID   string `json:"id"`
 }
 
 // Run is one run's record.
@@ -83,13 +90,50 @@ func (r *Run) SetPane(pane, tmux string) error {
 	return r.save()
 }
 
-// SaveSession replaces the shell snapshot.
-func (r *Run) SaveSession(snapshot []byte) error {
-	return writeFile(filepath.Join(r.Dir, "session.sh"), snapshot)
+// SaveSession replaces the default shell's snapshot.
+func (r *Run) SaveSession(snapshot []byte) error { return r.SaveSnapshot("", snapshot) }
+
+// SaveSnapshot replaces one session's snapshot. An empty name is the
+// default session (session.sh); any other name is sessions/<name>.sh.
+func (r *Run) SaveSnapshot(name string, snapshot []byte) error {
+	path := r.SnapshotPath(name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeFile(path, snapshot)
 }
 
-// SessionPath is the snapshot's file.
-func (r *Run) SessionPath() string { return filepath.Join(r.Dir, "session.sh") }
+// SetPanes records every session's tmux pane. The default session's pane
+// also stays in Pane, which older records used on its own.
+func (r *Run) SetPanes(panes []Pane, tmux string) error {
+	r.Info.Panes, r.Info.TMUX = panes, tmux
+	for _, p := range panes {
+		if p.Name == "" {
+			r.Info.Pane = p.ID
+		}
+	}
+	if r.Info.Pane == "" && len(panes) > 0 {
+		r.Info.Pane = panes[0].ID
+	}
+	return r.save()
+}
+
+// SessionPath is the default snapshot's file.
+func (r *Run) SessionPath() string { return r.SnapshotPath("") }
+
+// SnapshotPath is one session's snapshot file.
+func (r *Run) SnapshotPath(name string) string {
+	if name == "" || name == "default" {
+		return filepath.Join(r.Dir, "session.sh")
+	}
+	return filepath.Join(r.Dir, "sessions", name+".sh")
+}
+
+// Snapshot is one session's saved shell, if any.
+func (r *Run) Snapshot(name string) []byte {
+	b, _ := os.ReadFile(r.SnapshotPath(name))
+	return b
+}
 
 // Session is the last shell snapshot, if any.
 func (r *Run) Session() []byte {

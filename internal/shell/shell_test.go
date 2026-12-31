@@ -2,12 +2,14 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -138,6 +140,81 @@ func mustReal(t *testing.T, p string) string {
 	return r
 }
 
+// {background=true} returns once the command is started. The session stays
+// busy, and closing it stops that foreground command. A job a finished
+// block started with & is left alone: the demo stops those itself.
+func TestBackgroundBlockAndClose(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewPipe(dir, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidfile := filepath.Join(dir, "pid")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err = s.RunBlock(ctx, "sleep 30 &\necho $! > "+q(pidfile)+"\nwait\n", BlockOpts{Background: true})
+	if err != nil || time.Since(start) > time.Second {
+		t.Fatalf("background returned %v after %s; want a quick start", err, time.Since(start).Round(time.Millisecond))
+	}
+	var pid int
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		b, err := os.ReadFile(pidfile)
+		if err == nil {
+			fmt.Sscan(string(b), &pid)
+			if pid > 0 {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if pid == 0 {
+		t.Fatal("the background command never wrote its pid")
+	}
+	_, err = s.Run(context.Background(), "echo next\n")
+	var busy *BusyError
+	if !errors.As(err, &busy) {
+		t.Fatalf("second command: %v, want the session busy", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if syscall.Kill(pid, 0) != nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	syscall.Kill(pid, syscall.SIGKILL)
+	t.Fatalf("process %d still running after the session closed", pid)
+}
+
+func TestCloseLeavesFinishedBlocksBackgroundJobs(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewPipe(dir, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidfile := filepath.Join(dir, "pid")
+	run(t, s, "sleep 30 >/dev/null &\necho $! > "+q(pidfile)+"\n")
+	b, err := os.ReadFile(pidfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	fmt.Sscan(string(b), &pid)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if syscall.Kill(pid, 0) != nil {
+		t.Fatalf("process %d died when the session closed; a finished block's & job is the demo's to stop", pid)
+	}
+	syscall.Kill(pid, syscall.SIGKILL)
+}
+
 // Reading variables (for redaction) must never show their values in the
 // person's terminal.
 func TestTmuxVarsAreNotShown(t *testing.T) {
@@ -159,6 +236,61 @@ func TestTmuxVarsAreNotShown(t *testing.T) {
 	}
 	if strings.Contains(string(screen), "cmd.sh") {
 		t.Errorf("pane shows rollator's plumbing:\n%s", screen)
+	}
+}
+
+// A named session's pane sits beside the default shell pane, titled with
+// the session name, and its prompt names it. Reading a variable there
+// still doesn't print the value a second time.
+func TestNamedSessionPaneOpensBeside(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("no tmux")
+	}
+	name := fmt.Sprintf("rollator-test-%d-beside", os.Getpid())
+	if out, err := exec.Command("tmux", "new-session", "-d", "-s", name, "-x", "120", "-y", "40").CombinedOutput(); err != nil {
+		t.Skipf("tmux: %v %s", err, out)
+	}
+	defer exec.Command("tmux", "kill-session", "-t", name).Run()
+	orig, _ := exec.Command("tmux", "display-message", "-p", "-t", name+":", "#{pane_id}").Output()
+	def, err := NewTmux(t.TempDir(), t.TempDir(), strings.TrimSpace(string(orig)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer def.Close()
+	s, err := NewTmuxBeside(t.TempDir(), t.TempDir(), def.Pane, "server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	geom := func(pane string) (left, top int) {
+		out, _ := exec.Command("tmux", "display-message", "-p", "-t", pane, "#{pane_left} #{pane_top}").Output()
+		fmt.Sscan(string(out), &left, &top)
+		return
+	}
+	dl, dt := geom(def.Pane)
+	nl, nt := geom(s.Pane)
+	if nt != dt || nl <= dl {
+		t.Fatalf("named pane at left=%d top=%d; default shell at left=%d top=%d: want it beside", nl, nt, dl, dt)
+	}
+	title, _ := exec.Command("tmux", "display-message", "-p", "-t", s.Pane, "#{pane_title}").Output()
+	if strings.TrimSpace(string(title)) != "server" {
+		t.Errorf("pane title %q, want server", strings.TrimSpace(string(title)))
+	}
+	border, _ := exec.Command("tmux", "show-options", "-wv", "-t", s.Pane, "pane-border-status").Output()
+	if strings.TrimSpace(string(border)) != "top" {
+		t.Errorf("pane-border-status %q, want top", strings.TrimSpace(string(border)))
+	}
+	run(t, s, "SECRET=topsecret-value\n")
+	if _, err := s.Vars(context.Background(), []string{"SECRET"}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	screen, _ := exec.Command("tmux", "capture-pane", "-p", "-S", "-", "-t", s.Pane).Output()
+	if strings.Count(string(screen), "topsecret-value") > 1 {
+		t.Fatalf("secret shown in named pane:\n%s", screen)
+	}
+	if !strings.Contains(string(screen), "rollator:server") {
+		t.Errorf("prompt doesn't name the session:\n%s", screen)
 	}
 }
 
@@ -209,6 +341,23 @@ func screen(t *testing.T, s *Tmux) string {
 	t.Helper()
 	out, _ := exec.Command("tmux", "capture-pane", "-p", "-J", "-S", "-", "-t", s.Pane).Output()
 	return string(out)
+}
+
+// A background block in the pane returns without waiting, and the pane
+// keeps showing the command.
+func TestTmuxBackgroundDoesNotWait(t *testing.T) {
+	s := tmuxSession(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := s.RunBlock(ctx, "echo started\nsleep 30\n", BlockOpts{Background: true})
+	if err != nil || time.Since(start) > time.Second {
+		t.Fatalf("background returned %v after %s; want a quick start", err, time.Since(start).Round(time.Millisecond))
+	}
+	time.Sleep(300 * time.Millisecond)
+	if !strings.Contains(screen(t, s), "started") {
+		t.Fatalf("pane:\n%s", screen(t, s))
+	}
 }
 
 // In the pane, a block looks as if it had been pasted at the prompt: the

@@ -56,10 +56,12 @@ type Block struct {
 	Expect  *Expect
 	Asserts []string // one assertion per line, unparsed
 
-	Timeout   time.Duration // {timeout=…}; zero means the demo's
-	Signal    string        // {signal=…}: what stops it, INT (Ctrl-C) when empty; TERM, KILL, HUP or QUIT
-	Interrupt time.Duration // {interrupt=…}: send Signal after this long, as a person would
-	IfFails   []Guidance    // what to do when it fails: if-fails fences after it
+	Timeout    time.Duration // {timeout=…}; zero means the demo's
+	Signal     string        // {signal=…}: what stops it, INT (Ctrl-C) when empty; TERM, KILL, HUP or QUIT
+	Interrupt  time.Duration // {interrupt=…}: send Signal after this long, as a person would
+	Session    string        // {session=…}: which persistent shell runs it; empty is the default
+	Background bool          // {background=true}: start it and don't wait; the session stays busy
+	IfFails    []Guidance    // what to do when it fails: if-fails fences after it
 }
 
 // Expect is an expected-output snapshot.

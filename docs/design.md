@@ -210,7 +210,7 @@ Stopping a background command is not a timeout. In the stepper the person focuse
 
 **In the stepper, inside tmux,** the default session is the pane below the stepper, as now. Each named session is another pane in that bottom row, split beside the shell panes already there the first time it is used. The pane's title is the session name, and the window shows pane titles while those panes exist. The prompt is `rollator:name`, so the pane is recognisable even without the title. `tab` focuses the pane for the selected block: the picked command's block, otherwise the step's first command block, otherwise the default pane. **Headless `run`, and `step` outside tmux,** use a pipe shell per session, started on first use, with the same initial environment.
 
-**Records and cleanup.** After every step, the run record snapshots each session that has started and isn't busy (`session.sh` for the default, `sessions/<name>.sh` for the others). `redact` variables are left out of each, as they are today. A busy session keeps its previous snapshot: the background block should not be the one that sets the variables Cleanup needs. The record lists every shell pane. Quitting closes every session. Orphan cleanup closes every recorded pane that is still that run's, runs Cleanup (a block with `{session=server}` in the restored server session, a block with none in the restored default), and removes the scratch directory.
+**Records and cleanup.** After every step, the run record snapshots each session that has started and isn't busy (`session.sh` for the default, `sessions/<name>.sh` for the others). `redact` variables are left out of each, as they are today. A busy session keeps its previous snapshot. Rollator takes that snapshot again just before a `{background=true}` block, so variables set earlier in the step are kept; the background block itself should not be the one that sets the variables Cleanup needs. The record lists every shell pane. Quitting closes every session. Orphan cleanup closes every recorded pane that is still that run's, runs Cleanup (a block with `{session=server}` in the restored server session, a block with none in the restored default), and removes the scratch directory.
 
 ### Stopping, and runs that never cleaned up
 
@@ -323,7 +323,7 @@ The prototype was tried on an existing hand-written demo for an HTTP job-queue s
    - Done: `expect {order=any}`, short step IDs (name prefixes), and `rollator run --update`.
    - Done: `rollator exec` prints a step's commands for the current shell to eval, and `rollator completion` prints bash, zsh and fish scripts.
    - Done: a timeout on every command (15s by default, `{timeout=…}` per block), a countdown as it nears, `{signal=…}` and `{interrupt=…}`, reports of commands that won't stop, and `if-fails` guidance.
-   - Named terminal sessions (`{session=…}`, `{background=true}`): see "Named terminal sessions".
+   - Done: named terminal sessions (`{session=…}`, `{background=true}`): see "Named terminal sessions".
    - Dropped: `{retry=…}`: no automatic retries.
 3. **Agent loop:**
    - A Markdown report (`--report-md`) that is short enough to paste into a coding agent's prompt.

@@ -17,6 +17,9 @@ type BlockOpts struct {
 	// Signal stops the block when ctx ends. Zero means SIGINT, which
 	// Ctrl-C sends at a terminal.
 	Signal syscall.Signal
+	// Background starts the block and returns without waiting. The session
+	// stays busy until the command ends.
+	Background bool
 }
 
 func (o BlockOpts) signal() syscall.Signal {

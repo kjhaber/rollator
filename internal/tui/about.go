@@ -38,7 +38,7 @@ var helpSections = []struct {
 		{"→ l", "pick single commands in the step"},
 		{"← h  esc", "back to the step list"},
 		{"pgup pgdn  g G", "scroll the step's detail"},
-		{"tab  !", "go to the shell pane (the demo's own shell)"},
+		{"tab  !", "go to the shell pane for the selected block's session"},
 	}},
 	{"Reviewing", [][2]string{
 		{"p / f", "pass / fail, with optional notes"},

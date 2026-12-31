@@ -220,6 +220,44 @@ func TestStepIDs(t *testing.T) {
 	}
 }
 
+// A fence can name the terminal session that runs it, and can leave a
+// command running there. A bad name, or checks on a command that hasn't
+// finished, is a parse error.
+func TestSessionAttribute(t *testing.T) {
+	src := "# T\n\n## Serve\n\n```sh {session=server}\necho ready\n```\n\n```sh {session=default}\necho here\n```\n\n```sh {session=server background=true}\ntail -f log\n```\n"
+	p, err := Parse("t.md", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := p.Steps[0].Blocks
+	if b[0].Session != "server" || b[0].Background {
+		t.Errorf("block 0: session %q background %v", b[0].Session, b[0].Background)
+	}
+	if b[1].Session != "" || b[1].Background {
+		t.Errorf("default: session %q background %v", b[1].Session, b[1].Background)
+	}
+	if b[2].Session != "server" || !b[2].Background {
+		t.Errorf("background: session %q background %v", b[2].Session, b[2].Background)
+	}
+
+	for _, bad := range []struct{ src, says string }{
+		{"```sh {session=}\nx\n```", "session"},
+		{"```sh {session=a/b}\nx\n```", "session"},
+		{"```sh {session=1server}\nx\n```", "session"},
+		{"```sh {session=server background=yes}\nx\n```", "background"},
+		{"```sh {session=server background=true timeout=1s}\nx\n```", "background"},
+		{"```sh {background=true interrupt=1s}\nx\n```", "background"},
+		{"```sh {background=true signal=TERM}\nx\n```", "background"},
+		{"```sh {background=true}\ntail -f log\n```\n\n```expect\nhi\n```", "background"},
+		{"```sh {background=true}\ntail -f log\n```\n\n```assert\nexit 0\n```", "background"},
+	} {
+		_, err := Parse("t.md", []byte("# T\n\n## S\n\n"+bad.src+"\n"))
+		if err == nil || !strings.Contains(err.Error(), bad.says) {
+			t.Errorf("%s: err = %v, want it to mention %s", bad.src, err, bad.says)
+		}
+	}
+}
+
 // Blocks may set their own timeout, the signal that stops them, and an
 // interrupt: a Ctrl-C the plan sends itself after a while.
 func TestBlockStopAttributes(t *testing.T) {

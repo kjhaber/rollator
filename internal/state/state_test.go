@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,6 +78,40 @@ func TestOrphans(t *testing.T) {
 		t.Errorf("orphan read back as %+v, session %q", got[0].Info, got[0].Session())
 	}
 	_ = live
+}
+
+// A named session has its own snapshot, and every pane is remembered
+// with the default pane still in the old field.
+func TestNamedSessionRecord(t *testing.T) {
+	s := newStore(t)
+	r, err := s.Begin("/plans/a.md", "/work", "/scratch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SaveSnapshot("server", []byte("PORT=9\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetPanes([]Pane{{ID: "%1"}, {Name: "server", ID: "%2"}}, "/tmp/tmux"); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(r.SnapshotPath("server"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("sessions/server.sh: %v %v", fi, err)
+	}
+	b, err := os.ReadFile(filepath.Join(r.Dir, "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info Info
+	if err := json.Unmarshal(b, &info); err != nil {
+		t.Fatal(err)
+	}
+	if info.Pane != "%1" || info.TMUX != "/tmp/tmux" || len(info.Panes) != 2 || info.Panes[1].Name != "server" || info.Panes[1].ID != "%2" {
+		t.Errorf("panes = %+v pane %q tmux %q", info.Panes, info.Pane, info.TMUX)
+	}
+	if string(r.Snapshot("server")) != "PORT=9\n" {
+		t.Errorf("snapshot %q", r.Snapshot("server"))
+	}
 }
 
 func TestNoStateDirIsNoOrphans(t *testing.T) {

@@ -81,8 +81,9 @@ func pendingCleanup(r *runner.Runner) bool {
 	return false
 }
 
-// record ties a runner to its run record: the shell snapshot is saved
-// after every step, and a dead shell is revived from it for cleanup.
+// record ties a runner to its run record: each session's snapshot is saved
+// after every step, and a dead or busy session is revived from its own
+// snapshot for cleanup.
 func record(r *runner.Runner, rec *state.Run, workdir, scratch string) {
 	if rec == nil {
 		return
@@ -91,12 +92,70 @@ func record(r *runner.Runner, rec *state.Run, workdir, scratch string) {
 		rec.SetPane(t.Pane, os.Getenv("TMUX"))
 	}
 	r.Checkpoint = func(ctx context.Context) {
-		if snap, err := r.Shell.Snapshot(ctx, r.Plan.Meta.Redact); err == nil {
-			rec.SaveSession(snap)
-		}
+		r.EachSession(func(name string, s shell.Session) {
+			if len(s.Running()) > 0 {
+				return // a busy session keeps the snapshot it already has
+			}
+			if snap, err := s.Snapshot(ctx, r.Plan.Meta.Redact); err == nil {
+				rec.SaveSnapshot(name, snap)
+			}
+		})
+		savePanes(r, rec)
 	}
 	r.Revive = func(ctx context.Context) (shell.Session, error) {
 		return revive(ctx, workdir, scratch, rec.SessionPath())
+	}
+	r.ReviveSession = func(ctx context.Context, name string) (shell.Session, error) {
+		return revive(ctx, workdir, scratch, rec.SnapshotPath(name))
+	}
+}
+
+// attachSessions starts a named session on first use: a pane beside the
+// default one inside tmux (pane is that pane's id), or a pipe shell
+// otherwise. pane is empty outside tmux.
+func attachSessions(r *runner.Runner, rec *state.Run, workdir, scratch, pane string) {
+	if pane != "" && rec != nil {
+		rec.SetPanes([]state.Pane{{ID: pane}}, os.Getenv("TMUX"))
+	}
+	last := pane
+	r.OpenSession = func(name string) (shell.Session, error) {
+		dir := filepath.Join(scratch, "sessions", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+		if pane == "" {
+			return shell.NewPipe(workdir, dir)
+		}
+		target := last
+		if target == "" {
+			target = pane
+		}
+		t, err := shell.NewTmuxBeside(workdir, dir, target, name)
+		if err != nil {
+			return nil, err
+		}
+		last = t.Pane
+		if rec != nil {
+			panes := append(append([]state.Pane{}, rec.Info.Panes...), state.Pane{Name: name, ID: t.Pane})
+			rec.SetPanes(panes, os.Getenv("TMUX"))
+		}
+		return t, nil
+	}
+}
+
+// savePanes writes the panes of the sessions still open.
+func savePanes(r *runner.Runner, rec *state.Run) {
+	if rec == nil {
+		return
+	}
+	var panes []state.Pane
+	r.EachSession(func(name string, s shell.Session) {
+		if t, ok := s.(*shell.Tmux); ok && t.Pane != "" {
+			panes = append(panes, state.Pane{Name: name, ID: t.Pane})
+		}
+	})
+	if len(panes) > 0 {
+		rec.SetPanes(panes, os.Getenv("TMUX"))
 	}
 }
 
@@ -207,10 +266,29 @@ func cleanupOrphan(p *plan.Plan, o *state.Run, opts runner.Options, w io.Writer)
 		ok = ok && res.Status == runner.Passed
 	}
 	sess.Close()
-	closePane(o.Info)
+	closePanes(o.Info)
 	removeScratch(o.Info.Scratch)
 	o.Done()
 	return ok
+}
+
+// closePanes closes a dead run's shell panes, default and named.
+func closePanes(i state.Info) {
+	if len(i.Panes) == 0 {
+		closePane(i)
+		return
+	}
+	seen := map[string]bool{}
+	for _, p := range i.Panes {
+		if p.ID == "" || seen[p.ID] {
+			continue
+		}
+		seen[p.ID] = true
+		closePane(state.Info{Pane: p.ID, TMUX: i.TMUX, Scratch: i.Scratch})
+	}
+	if i.Pane != "" && !seen[i.Pane] {
+		closePane(i)
+	}
 }
 
 // closePane closes a dead run's tmux shell pane, if it's still open and
@@ -238,13 +316,14 @@ func removeScratch(dir string) {
 	}
 }
 
-// closeSession closes the demo's shell. A command that ignored its stop
-// signal may outlive it: rollator doesn't kill it unasked, so it says
+// closeSessions closes every session. A command that ignored its stop
+// signal may outlive that: rollator doesn't kill it unasked, so it says
 // what is left and how to stop it.
-func closeSession(s shell.Session, stderr io.Writer) {
-	stuck := s.Running()
-	s.Close()
-	for _, p := range stuck {
+func closeSessions(r *runner.Runner, stderr io.Writer) {
+	if r == nil {
+		return
+	}
+	for _, p := range r.CloseSessions() {
 		if syscall.Kill(p.PID, 0) == nil {
 			fmt.Fprintf(stderr, "rollator: process %d (%s) is still running; 'kill -9 %d' stops it\n", p.PID, p.Command, p.PID)
 		}

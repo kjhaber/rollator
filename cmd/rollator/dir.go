@@ -175,13 +175,14 @@ func stepFile(ctx context.Context, p *plan.Plan, path string, opts runner.Option
 	}
 
 	var sess shell.Session
+	pane := ""
 	if os.Getenv("TMUX") != "" && !noTmux {
 		t, err := shell.NewTmux(workdir, scratch, os.Getenv("TMUX_PANE"))
 		if err != nil {
 			fmt.Fprintln(stderr, "rollator:", err)
 			return nil, err
 		}
-		sess = t
+		sess, pane = t, t.Pane
 	} else {
 		pp, err := shell.NewPipe(workdir, scratch)
 		if err != nil {
@@ -190,9 +191,10 @@ func stepFile(ctx context.Context, p *plan.Plan, path string, opts runner.Option
 		}
 		sess = pp
 	}
-	defer closeSession(sess, stderr)
 	r := runner.New(p, sess)
+	attachSessions(r, rec, workdir, scratch, pane)
 	record(r, rec, workdir, scratch)
+	defer closeSessions(r, stderr)
 	start := time.Now()
 	_, err = tui.Run(ctx, r, opts, times, leaveToMenu)
 	if err != nil {

@@ -23,9 +23,10 @@ type Pipe struct {
 	dead chan struct{}
 	mu   sync.Mutex // one block at a time
 
-	ready chan struct{} // closed once bash has set its traps
-	curMu sync.Mutex
-	cur   *pending // the block bash is running, until its done marker comes
+	ready    chan struct{} // closed once bash has set its traps
+	curMu    sync.Mutex
+	cur      *pending // the block bash is running, until its done marker comes
+	detached bool     // {background=true}: Close stops this foreground command
 }
 
 const (
@@ -107,6 +108,7 @@ func (p *Pipe) finished(line string) {
 	if p.cur != nil && line == doneMarker+" "+p.cur.tag {
 		close(p.cur.done)
 		p.cur = nil
+		p.detached = false
 	}
 }
 
@@ -147,7 +149,20 @@ func (p *Pipe) RunBlock(ctx context.Context, code string, o BlockOpts) (Result, 
 	p.cur = cur
 	p.curMu.Unlock()
 	if _, err := fmt.Fprintf(p.in, "%s; echo %s %s\n", runLine(dir), doneMarker, tag); err != nil {
+		p.curMu.Lock()
+		p.cur = nil
+		p.detached = false
+		p.curMu.Unlock()
 		return r, fmt.Errorf("shell exited: %w", err)
+	}
+	// The step is moving on: the command keeps the session busy until it ends.
+	// Closing the session stops it. A command that ignored its signal is not
+	// marked this way, so Close leaves it for the person to kill.
+	if o.Background {
+		p.curMu.Lock()
+		p.detached = true
+		p.curMu.Unlock()
+		return r, nil
 	}
 	stop := ctx.Done()
 	var grace <-chan time.Time
@@ -225,10 +240,29 @@ func (p *Pipe) Vars(ctx context.Context, names []string) (map[string]string, err
 }
 
 func (p *Pipe) Close() error {
+	// A command left in the foreground on purpose is stopped with the
+	// session. A command that ignored its stop signal is not: rollator
+	// reports it instead. Jobs a finished block started with & are not
+	// either; those are the demo's to stop.
+	p.curMu.Lock()
+	stop := p.detached
+	p.curMu.Unlock()
+	hangup := func() {
+		if p.cmd.Process == nil {
+			return
+		}
+		signalProcs(descendants(p.cmd.Process.Pid), syscall.SIGHUP)
+	}
+	if stop {
+		hangup()
+	}
 	p.in.Close()
 	select {
 	case <-p.dead:
 	case <-time.After(2 * time.Second):
+		if stop {
+			hangup() // a child that started after the first signal
+		}
 		p.cmd.Process.Kill()
 		<-p.dead
 	}

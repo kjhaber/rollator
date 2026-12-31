@@ -2,7 +2,7 @@
 
 A tool to assist human review of what coding agents build. Rollator runs Markdown demos one step at a time in a TUI, so a person can watch a system do what the demo says. `rollator run` checks the same demo headless, when nobody is stepping through it.
 
-A demo is ordinary Markdown. Each `##` heading is a step, its `sh` fences are the commands, and optional `expect` / `assert` fences check them. All steps share one bash session, so variables set in Setup are there in step 9.
+A demo is ordinary Markdown. Each `##` heading is a step, its `sh` fences are the commands, and optional `expect` / `assert` fences check them. All steps share one bash session, so variables set in Setup are there in step 9. A fence can name another terminal with `{session=server}` when a command should keep its own shell (a server, a log tail). `{background=true}` leaves that command running and moves on; the session starts with rollator's environment, not with variables the other session set later.
 
 ## Install
 
@@ -53,7 +53,7 @@ See [docs/design.md](docs/design.md) for the format, architecture and what the p
 
 Status: prototype.
 
-In the stepper: `enter` runs a step and stays on it so you can read the result, while `n` (or `shift+enter`, in terminals that report it) runs it and moves on to the next step once it passes. `a` keeps going until something needs you. `→` picks single commands (`enter` runs just that one, `n` runs it and picks the next), `r`/`R` run the whole step (staying, or moving on), `c` copies, and `t` shows or hides timestamps. `p`/`f` record your verdict with notes, `u` accepts the output as the expected snapshot, `tab` jumps to the shell, `K` kills a command that Ctrl-C didn't stop, and `?` opens a Help screen with every key, and `a` there shows About.
+In the stepper: `enter` runs a step and stays on it so you can read the result, while `n` (or `shift+enter`, in terminals that report it) runs it and moves on to the next step once it passes. `a` keeps going until something needs you. `→` picks single commands (`enter` runs just that one, `n` runs it and picks the next), `r`/`R` run the whole step (staying, or moving on), `c` copies, and `t` shows or hides timestamps. `p`/`f` record your verdict with notes, `u` accepts the output as the expected snapshot, `tab` jumps to the shell pane for the selected block's session, `K` kills a command that Ctrl-C didn't stop, and `?` opens a Help screen with every key, and `a` there shows About.
 
 Every command has a timeout: 15s unless the block (`{timeout=2m}`), `--timeout` or the demo says otherwise. `rollator run` stops a command at its timeout with Ctrl-C (or the block's `{signal=…}`). If that doesn't stop it, rollator says which process is left and how to kill it, and doesn't kill it itself. The stepper counts down to the timeout and leaves stopping to you. `{interrupt=1s}` presses Ctrl-C for the demo, for commands like `tail -f`. An `if-fails` fence after a command says what to do when it fails, and `if-fails timeout` when it times out. In the stepper, a step's prose and that guidance are rendered as Markdown (bold, code, lists, links), wrapped to the pane; `rollator run` shows the guidance as written. There are no automatic retries: to wait for something, use a command that waits, and its timeout bounds it.
 

@@ -35,7 +35,16 @@ func newRunner(t *testing.T, source string) *Runner {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	return New(p, s)
+	r := New(p, s)
+	r.OpenSession = func(name string) (shell.Session, error) {
+		ns, err := shell.NewPipe(t.TempDir(), t.TempDir())
+		if err != nil {
+			return nil, err
+		}
+		t.Cleanup(func() { ns.Close() })
+		return ns, nil
+	}
+	return r
 }
 
 func TestRunAll(t *testing.T) {

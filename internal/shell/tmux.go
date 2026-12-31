@@ -23,9 +23,10 @@ type Tmux struct {
 	Pane string // tmux pane id, e.g. %12
 	mu   sync.Mutex
 
-	curMu sync.Mutex
-	cur   string // dir of the block the pane is running, until it ends
-	pid   int    // the pane's shell
+	curMu   sync.Mutex
+	cur     string // dir of the block the pane is running, until it ends
+	pid     int    // the pane's shell
+	onClose func() // restores window options this pane turned on
 }
 
 // rc sets up the pane's shell. The typed line for block N is
@@ -51,7 +52,7 @@ const rc = `if [ -f "$__RB/rollator.env" ]; then
   while IFS= read -r -d '' __kv; do export "$__kv" 2>/dev/null; done <"$__RB/rollator.env"
   rm -f "$__RB/rollator.env"; unset __kv
 fi
-PS1='\[\e[2m\]rollator \w${__R_INFO}\[\e[0m\]\n\$ '
+PS1='\[\e[2m\]rollator${__RNAME:+:$__RNAME} \w${__R_INFO}\[\e[0m\]\n\$ '
 HISTCONTROL=ignorespace
 __RT=1 __R_NIL= __R_START= __R_LAST= __R_INFO=
 [ -n "${EPOCHREALTIME-}" ] && PS0='${__R_NIL:0:$((__R_START=${EPOCHREALTIME/[.,]/}, 0))}'
@@ -83,7 +84,7 @@ __rp() {
   # A quiet run also erases the prompt's first line (the next prompt
   # repeats it): as many rows as it takes at this width ($3).
   if [ -n "$__RQ" ]; then
-    p="rollator ${PWD/#"$HOME"/\~}${__R_INFO}"
+    p="rollator${__RNAME:+:$__RNAME} ${PWD/#"$HOME"/\~}${__R_INFO}"
     if [ "${3:-0}" -gt 0 ]; then up=$(( up + (${#p} + $3 - 1) / $3 )); else up=$(( up + 1 )); fi
   fi
   printf '\e[%sA\r\e[J' "$up"
@@ -96,9 +97,29 @@ __rx() {
 }
 `
 
+// NewTmuxBeside starts a named session's pane beside target (the default
+// shell pane), titled with the session name. The window shows pane titles
+// until the last such pane closes.
+func NewTmuxBeside(workdir, scratch, target, title string) (*Tmux, error) {
+	restore := showPaneTitles(target)
+	t, err := startTmux(workdir, scratch, target, []string{"-h"}, title)
+	if err != nil {
+		restore()
+		return nil, err
+	}
+	exec.Command("tmux", "select-pane", "-t", t.Pane, "-T", title).Run()
+	t.onClose = restore
+	return t, nil
+}
+
 // NewTmux splits target (a tmux window or pane) and starts bash in the new
 // pane, in workdir. Block files go under scratch.
 func NewTmux(workdir, scratch, target string) (*Tmux, error) {
+	// Below rollator (-v), with the steps keeping most of the window.
+	return startTmux(workdir, scratch, target, []string{"-v", "-l", "35%"}, "")
+}
+
+func startTmux(workdir, scratch, target string, split []string, name string) (*Tmux, error) {
 	wd, err := realDir(workdir)
 	if err != nil {
 		return nil, err
@@ -110,12 +131,17 @@ func NewTmux(workdir, scratch, target string) (*Tmux, error) {
 	if err := os.WriteFile(rcPath, []byte("__RB="+q(scratch)+"\n"+rc), 0o600); err != nil {
 		return nil, err
 	}
-	// Below rollator (-v), with the steps keeping most of the window.
-	args := []string{"split-window", "-d", "-v", "-l", "35%", "-P", "-F", "#{pane_id}", "-c", wd}
+	args := []string{"split-window", "-d"}
+	args = append(args, split...)
+	args = append(args, "-P", "-F", "#{pane_id}", "-c", wd)
 	if target != "" {
 		args = append(args, "-t", target)
 	}
-	args = append(args, "env", "PWD="+wd, "bash", "--noprofile", "--rcfile", rcPath, "-i")
+	args = append(args, "env", "PWD="+wd)
+	if name != "" {
+		args = append(args, "__RNAME="+name)
+	}
+	args = append(args, "bash", "--noprofile", "--rcfile", rcPath, "-i")
 	out, err := exec.Command("tmux", args...).CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("tmux split-window: %v: %s", err, out)
@@ -134,6 +160,53 @@ func NewTmux(workdir, scratch, target string) (*Tmux, error) {
 		}
 	}
 }
+
+// showPaneTitles turns on pane titles for target's window and returns a
+// function that turns them off again once every named pane has closed.
+func showPaneTitles(target string) func() {
+	wid, err := exec.Command("tmux", "display-message", "-p", "-t", target, "#{window_id}").Output()
+	if err != nil {
+		return func() {}
+	}
+	id := strings.TrimSpace(string(wid))
+	borderMu.Lock()
+	defer borderMu.Unlock()
+	b := borders[id]
+	if b == nil {
+		b = &paneBorders{}
+		prev, err := exec.Command("tmux", "show-options", "-wv", "-t", target, "pane-border-status").Output()
+		if err == nil {
+			b.prev, b.set = strings.TrimSpace(string(prev)), true
+		}
+		exec.Command("tmux", "set-option", "-w", "-t", target, "pane-border-status", "top").Run()
+		borders[id] = b
+	}
+	b.n++
+	return func() {
+		borderMu.Lock()
+		defer borderMu.Unlock()
+		b.n--
+		if b.n > 0 {
+			return
+		}
+		if b.set {
+			exec.Command("tmux", "set-option", "-w", "-t", target, "pane-border-status", b.prev).Run()
+		} else {
+			exec.Command("tmux", "set-option", "-wu", "-t", target, "pane-border-status").Run()
+		}
+		delete(borders, id)
+	}
+}
+
+var borderMu sync.Mutex
+
+type paneBorders struct {
+	n    int
+	prev string
+	set  bool
+}
+
+var borders = map[string]*paneBorders{}
 
 func (t *Tmux) alive() bool {
 	out, err := exec.Command("tmux", "display-message", "-p", "-t", t.Pane, "#{pane_dead}").Output()
@@ -186,7 +259,14 @@ func (t *Tmux) run(ctx context.Context, code string, o BlockOpts, quiet bool) (R
 	t.cur = dir
 	t.curMu.Unlock()
 	if err := t.send("Enter"); err != nil {
+		t.curMu.Lock()
+		t.cur = ""
+		t.curMu.Unlock()
 		return r, err
+	}
+	// The step is moving on. The command keeps this pane, and stays on screen.
+	if o.Background {
+		return r, nil
 	}
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
@@ -315,7 +395,12 @@ func (t *Tmux) Vars(ctx context.Context, names []string) (map[string]string, err
 }
 
 func (t *Tmux) Close() error {
-	return exec.Command("tmux", "kill-pane", "-t", t.Pane).Run()
+	err := exec.Command("tmux", "kill-pane", "-t", t.Pane).Run()
+	if t.onClose != nil {
+		t.onClose()
+		t.onClose = nil
+	}
+	return err
 }
 
 var _ Session = (*Tmux)(nil)

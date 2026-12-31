@@ -128,6 +128,9 @@ func Parse(path string, src []byte) (*Plan, error) {
 				if lastBlock == nil {
 					return nil, fmt.Errorf("%s:%d: %s block has no command block before it", path, lineNo, lang)
 				}
+				if lastBlock.Background {
+					return nil, fmt.Errorf("%s:%d: %s block follows a background command, which is still running and can't be checked", path, lineNo, lang)
+				}
 				if lang == "expect" {
 					if lastBlock.Expect != nil {
 						return nil, fmt.Errorf("%s:%d: second expect block for one command", path, lineNo)
@@ -237,14 +240,19 @@ func parseAttrs(s string) (map[string]string, error) {
 		}
 		return out, nil
 	}
-	for _, m := range attrRe.FindAllStringSubmatch(inner, -1) {
-		v := m[2]
+	rest := inner
+	for _, m := range attrRe.FindAllStringSubmatchIndex(inner, -1) {
+		v := inner[m[4]:m[5]]
 		if strings.HasPrefix(v, `"`) {
 			if uq, err := unquote(v); err == nil {
 				v = uq
 			}
 		}
-		out[m[1]] = v
+		out[inner[m[2]:m[3]]] = v
+		rest = strings.Replace(rest, inner[m[0]:m[1]], " ", 1)
+	}
+	if strings.TrimSpace(rest) != "" {
+		return nil, fmt.Errorf("fence attributes: leftover %q", strings.TrimSpace(rest))
 	}
 	return out, nil
 }
@@ -321,8 +329,32 @@ func (p *Plan) Find(ref string) *Step {
 
 var signals = []string{"INT", "TERM", "KILL", "HUP", "QUIT"}
 
-// stopAttrs reads a block's timeout, signal and interrupt attributes.
+var sessionNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+
+// stopAttrs reads a block's timeout, signal, interrupt, session and
+// background attributes.
 func stopAttrs(b *Block) error {
+	if v, ok := b.Attrs["session"]; ok {
+		if v != "default" {
+			if !sessionNameRe.MatchString(v) {
+				return fmt.Errorf("session=%q: want a name like server (a letter, then letters, digits, _ or -)", v)
+			}
+			b.Session = v
+		}
+	}
+	if v, ok := b.Attrs["background"]; ok {
+		if v != "true" && v != "false" {
+			return fmt.Errorf("background=%q: want true or false", v)
+		}
+		b.Background = v == "true"
+	}
+	if b.Background {
+		for _, name := range []string{"timeout", "interrupt", "signal"} {
+			if _, ok := b.Attrs[name]; ok {
+				return fmt.Errorf("background=true: %s doesn't apply, because the step doesn't wait for the command", name)
+			}
+		}
+	}
 	for _, a := range []struct {
 		name string
 		to   *time.Duration

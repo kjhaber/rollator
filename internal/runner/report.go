@@ -27,19 +27,21 @@ type StepResult struct {
 
 // BlockResult is one command block's outcome.
 type BlockResult struct {
-	Line       int            `json:"line"`
-	Code       string         `json:"code"`
-	Exit       int            `json:"exit"`
-	Started    time.Time      `json:"started"`
-	DurationMS int64          `json:"duration_ms"`
-	Stdout     string         `json:"stdout"`
-	Stderr     string         `json:"stderr"`
-	Checks     []check.Result `json:"checks,omitempty"`
-	Error      string         `json:"error,omitempty"`
-	TimedOut   bool           `json:"timed_out,omitempty"`
-	Stuck      []shell.Proc   `json:"stuck,omitempty"`    // processes it left running: they ignored the stop signal
-	Guidance   string         `json:"if_fails,omitempty"` // the demo's if-fails advice, when it failed
-	Dir        string         `json:"-"`
+	Line        int            `json:"line"`
+	Code        string         `json:"code"`
+	Exit        int            `json:"exit"`
+	Started     time.Time      `json:"started"`
+	DurationMS  int64          `json:"duration_ms"`
+	Stdout      string         `json:"stdout"`
+	Stderr      string         `json:"stderr"`
+	Checks      []check.Result `json:"checks,omitempty"`
+	Error       string         `json:"error,omitempty"`
+	TimedOut    bool           `json:"timed_out,omitempty"`
+	Stuck       []shell.Proc   `json:"stuck,omitempty"`        // processes it left running: they ignored the stop signal
+	Guidance    string         `json:"if_fails,omitempty"`     // the demo's if-fails advice, when it failed
+	Session     string         `json:"session,omitempty"`      // named terminal; empty is the default
+	LeftRunning bool           `json:"left_running,omitempty"` // {background=true}: still running in its session
+	Dir         string         `json:"-"`
 }
 
 // Summary counts steps by status.

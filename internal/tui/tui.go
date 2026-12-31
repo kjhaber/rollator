@@ -148,12 +148,16 @@ func newModel(r *runner.Runner, opts runner.Options) *model {
 	ti.CharLimit = 2000
 	m := &model{r: r, opts: opts, start: time.Now(), events: make(chan tea.Msg, 64), steps: r.Order(), notes: ti, vp: viewport.New(viewport.WithWidth(80), viewport.WithHeight(20)), copy: copyToClipboard, times: true}
 	m.setShellTimes = func(on bool) {
-		if s, ok := r.Shell.(interface {
-			SetTimes(context.Context, bool) error
-		}); ok {
+		r.EachSession(func(_ string, s shell.Session) {
+			ts, ok := s.(interface {
+				SetTimes(context.Context, bool) error
+			})
+			if !ok {
+				return
+			}
 			// In the background: the session runs it after any running block.
-			go s.SetTimes(context.Background(), on)
-		}
+			go ts.SetTimes(context.Background(), on)
+		})
 	}
 	m.msg = "enter: run · n: run, then next · a: run until something needs you · ?: help"
 	m.plain = os.Getenv("NO_COLOR") != ""
@@ -708,14 +712,45 @@ func (m *model) editDone(msg editDoneMsg) tea.Cmd {
 	return m.run(&cp)
 }
 
+// selectedSession is the terminal tab should focus: the picked command's
+// block, otherwise the step's first command block, otherwise the default.
+func (m *model) selectedSession() string {
+	st := m.cur()
+	if st == nil || len(st.Blocks) == 0 {
+		return ""
+	}
+	if m.focus == focusCmds {
+		cmds := m.commands(st)
+		if m.cmd < len(cmds) {
+			return st.Blocks[cmds[m.cmd].block].Session
+		}
+	}
+	return st.Blocks[0].Session
+}
+
 func (m *model) focusShell() {
-	t, ok := m.r.Shell.(*shell.Tmux)
+	name := m.selectedSession()
+	var s shell.Session
+	if name == "" {
+		s = m.r.Shell
+	} else if opened, ok := m.r.Opened(name); ok {
+		s = opened
+	}
+	if s == nil {
+		m.msg = "session " + name + " hasn't started yet"
+		return
+	}
+	t, ok := s.(*shell.Tmux)
 	if !ok {
 		m.msg = "the shell pane needs tmux (start rollator inside tmux)"
 		return
 	}
 	exec.Command("tmux", "select-pane", "-t", t.Pane).Run()
-	m.msg = "shell pane focused: the demo's variables are set there"
+	if name == "" {
+		m.msg = "shell pane focused: the demo's variables are set there"
+		return
+	}
+	m.msg = "session " + name + " focused"
 }
 
 // ---- view ----
@@ -865,7 +900,13 @@ func (m *model) detail(w int) string {
 	}
 	m.selLine = -1
 	for i, blk := range st.Blocks {
-		b.WriteString("\n" + rule.Render(fmt.Sprintf("── command (line %d) ", blk.Line)+strings.Repeat("─", max(0, w-22))) + "\n")
+		label := fmt.Sprintf("── command (line %d) ", blk.Line)
+		pad := max(0, w-22)
+		if blk.Session != "" {
+			label = fmt.Sprintf("── command (line %d, session %s) ", blk.Line, blk.Session)
+			pad = max(0, w-lipgloss.Width(label))
+		}
+		b.WriteString("\n" + rule.Render(label+strings.Repeat("─", pad)) + "\n")
 		for j, line := range strings.Split(strings.TrimRight(blk.Code, "\n"), "\n") {
 			if selCmd != nil && selCmd.block == i && j+1 >= selCmd.StartLine && j+1 <= selCmd.EndLine {
 				if m.selLine < 0 {
@@ -915,7 +956,12 @@ func (m *model) detail(w int) string {
 			}
 		case br != nil:
 			head := fmt.Sprintf("  ── output (exit %d)", br.Exit)
-			if len(br.Stuck) > 0 {
+			if br.LeftRunning {
+				head = "  ── output (left running)"
+				if br.Session != "" {
+					head = "  ── output (left running in " + br.Session + ")"
+				}
+			} else if len(br.Stuck) > 0 {
 				head = "  ── output (still running)"
 			}
 			b.WriteString(rule.Render(head) + m.timing(br) + "\n")
@@ -1182,7 +1228,7 @@ func (m *model) killStuck() {
 	for _, p := range ps {
 		ids = append(ids, fmt.Sprint(p.PID))
 	}
-	if err := m.r.Shell.Signal(syscall.SIGKILL); err != nil {
+	if err := m.r.SignalStuck(syscall.SIGKILL); err != nil {
 		m.msg = "kill -9: " + err.Error()
 		return
 	}
